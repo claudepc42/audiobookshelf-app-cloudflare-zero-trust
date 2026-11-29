@@ -385,6 +385,18 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
     mPlayer =
             ExoPlayer.Builder(this)
+                    // Tracks added with addMediaItems() (track 2 onward of a multi-track book) are built by
+                    // this factory, so they use the host-filtered data source too: same token and CF cookie
+                    // handling as track 1, and they count for the top-bar shield and LAN icon. DefaultDataSource
+                    // keeps local file/content playback working.
+                    .setMediaSourceFactory(
+                            com.google.android.exoplayer2.source.DefaultMediaSourceFactory(
+                                    DefaultDataSource.Factory(
+                                            this,
+                                            HostFilteredHttpDataSourceFactory({ DeviceManager.serverConnectionConfig }, { DeviceManager.token })
+                                    )
+                            )
+                    )
                     .setLoadControl(customLoadControl)
                     .setSeekBackIncrementMs(deviceSettings.jumpBackwardsTimeMs)
                     .setSeekForwardIncrementMs(deviceSettings.jumpForwardTimeMs)
