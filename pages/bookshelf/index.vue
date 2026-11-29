@@ -1,13 +1,13 @@
 <template>
   <div class="w-full h-full min-h-full relative">
-    <div v-if="attemptingConnection" class="w-full pt-4 flex items-center justify-center">
-      <widgets-loading-spinner />
-      <p class="pl-4">{{ $strings.MessageAttemptingServerConnection }}</p>
-    </div>
-    <div v-if="shelves.length && isLoading && !refreshingInPlace" class="w-full pt-4 flex items-center justify-center">
-      <widgets-loading-spinner />
-      <p class="pl-4">{{ $strings.MessageLoadingServerData }}</p>
-    </div>
+    <!-- Refreshing in the background: a thin strip over the top of the page, so nothing is pushed down and back up -->
+    <transition name="nh-refresh">
+      <div v-if="attemptingConnection || (shelves.length && isLoading)" class="nh-refresh-strip absolute top-0 left-0 w-full z-40 flex items-center justify-center pointer-events-none">
+        <widgets-loading-spinner />
+        <p class="pl-2 text-xs text-fg-muted">{{ attemptingConnection ? $strings.MessageAttemptingServerConnection : $strings.MessageRefreshing }}</p>
+        <div class="nh-refresh-line" />
+      </div>
+    </transition>
 
     <div class="w-full" :class="{ 'pb-3': altViewEnabled }">
       <div v-if="nhThemeActive && !currentLibraryIsPodcast" id="nh-welcome" class="px-5 pb-3" style="padding-top: 15px">
@@ -553,3 +553,53 @@ export default {
   }
 }
 </script>
+
+<style>
+/* Background refresh strip: floats over the top of the page, so showing and hiding it never moves the content */
+.nh-refresh-strip {
+  height: 16px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  overflow: hidden;
+}
+.nh-refresh-strip p {
+  font-size: 11px;
+  line-height: 16px;
+}
+.nh-refresh-strip .la-ball-spin-clockwise {
+  width: 11px;
+  height: 11px;
+}
+.nh-refresh-strip .la-ball-spin-clockwise > div {
+  width: 3px;
+  height: 3px;
+  margin-top: -1.5px;
+  margin-left: -1.5px;
+}
+.nh-refresh-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 35%;
+  background: var(--nh-amber, #d4a24a);
+  animation: nh-refresh-slide 1.1s ease-in-out infinite;
+}
+@keyframes nh-refresh-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.nh-refresh-enter-active,
+.nh-refresh-leave-active {
+  transition: opacity 0.25s;
+}
+.nh-refresh-enter,
+.nh-refresh-leave-to {
+  opacity: 0;
+}
+</style>

@@ -1,6 +1,6 @@
 <template>
   <div v-if="seriesName || loading" id="nh-series-header" :class="{ 'nh-sh-loading': loading }">
-    <div v-if="displayCoverUrl" class="nh-sh-cover nh-on" :style="{ backgroundImage: `url(${displayCoverUrl})` }">
+    <div v-if="displayCoverUrl" class="nh-sh-cover nh-on" v-saved-cover:mid.bg="displayCoverUrl">
       <!-- NH source: nhSpPaint() (enhancements.js:6222-6244) — same badge as the
            shelf card (LazySeriesCard.vue), which the series detail page had
            no equivalent of at all until now. -->

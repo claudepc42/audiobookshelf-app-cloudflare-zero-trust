@@ -53,7 +53,8 @@ export default {
       return this.store.getters['globals/getLibraryItemCoverSrc'](book, '')
     },
     async buildCoverImg(coverData, bgCoverWidth, offsetLeft, zIndex, forceCoverBg = false) {
-      var src = coverData.coverUrl
+      // The saved copy of the cover (or the live URL when it could not be saved)
+      var src = await this.$coverCache.once(coverData.coverUrl)
 
       var showCoverBg =
         forceCoverBg ||
@@ -161,15 +162,9 @@ export default {
       this.coverWrapperEl = outerdiv
       outerdiv.className = 'w-full h-full relative box-shadow-book'
 
-      var coverImageEls = []
-      var offsetLeft = 0
-      for (let i = 0; i < validCovers.length; i++) {
-        offsetLeft = widthPer * i
-        var zIndex = validCovers.length - i
-        var img = await this.buildCoverImg(validCovers[i], coverWidth, offsetLeft, zIndex, validCovers.length === 1)
-        outerdiv.appendChild(img)
-        coverImageEls.push(img)
-      }
+      // All the covers at once, added in order
+      var coverImageEls = await Promise.all(validCovers.map((cover, i) => this.buildCoverImg(cover, coverWidth, widthPer * i, validCovers.length - i, validCovers.length === 1)))
+      coverImageEls.forEach((img) => outerdiv.appendChild(img))
 
       this.coverImageEls = coverImageEls
 

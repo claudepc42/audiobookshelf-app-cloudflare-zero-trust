@@ -514,6 +514,7 @@
   "MessageProgressKeptEarlier": "This device is at an earlier position than the server for {0} book(s). Keep this device's positions?",
   "MessageProgressSyncFailed": "The most recent attempt to report your listening progress to the server has failed. Progress sync requests will continue to be attempted every 15 seconds to 1 minute while media is playing.",
   "MessageProgressUsedServerLater": "The server was at a later position than this device for {0} book(s), and the server's was used. Keep the server's positions?",
+  "MessageRefreshing": "Refreshing…",
   "MessageReportBugsAndContribute": "Report bugs, request features, and contribute on",
   "MessageSeriesAlreadyDownloaded": "You have already downloaded all books in this series.",
   "MessageSeriesDownloadConfirm": "Download missing {0} book(s) with {1} file(s), totaling {2} to folder {3}?",

@@ -5,8 +5,8 @@
       <div v-for="s in series" :key="s.id" class="nh-rs-card" @click="openSeries(s)">
         <div class="nh-rs-covers">
           <div v-for="(book, i) in s.books" :key="i" :class="['nh-rs-cover', `c${i + 1}`]">
-            <i class="nh-rs-bg" :style="{ backgroundImage: `url(${coverSrc(book)})` }" />
-            <i class="nh-rs-fg" :style="{ backgroundImage: `url(${coverSrc(book)})` }" />
+            <i class="nh-rs-bg" v-saved-cover.bg="coverSrc(book)" />
+            <i class="nh-rs-fg" v-saved-cover.bg="coverSrc(book)" />
           </div>
           <div class="nh-rs-count">{{ s.count }}</div>
         </div>

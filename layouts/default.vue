@@ -681,11 +681,21 @@ export default {
       this.currentLang = code
       document.documentElement.lang = code
     },
+    // The background picture comes from the saved copy of the cover when there is one (no request), and from
+    // the live URL only when it could not be saved. A CSS background cannot report a failed load or retry, so
+    // it must never be pointed at a live URL directly if a saved copy can stand in.
     setNhBg(url) {
       if (!url) return
-      if (this.nhBgLayers[this.nhBgActiveIdx]?.url === url) return
+      if (this.nhBgSourceUrl === url) return
+      this.nhBgSourceUrl = url
+      if (this.nhBgStop) this.nhBgStop()
+      this.nhBgStop = this.$coverCache.use(url, (src) => this.applyNhBg(src), 'full')
+    },
+    applyNhBg(src) {
+      if (!src) return
+      if (this.nhBgLayers[this.nhBgActiveIdx]?.url === src) return
       const nextIdx = this.nhBgActiveIdx === 0 ? 1 : 0
-      this.$set(this.nhBgLayers, nextIdx, { url })
+      this.$set(this.nhBgLayers, nextIdx, { url: src })
       this.nhBgActiveIdx = nextIdx
     },
     // True if the cinematic background is either not attempting to show anything

@@ -3,7 +3,7 @@
     <div class="nh-nr-covers">
       <span class="nh-nr-ph">{{ initial }}</span>
       <span v-for="(id, idx) in coverIds" v-show="!failedIdx[idx]" :key="id" class="nh-nr-cbox" :class="`nh-nr-c${idx}`">
-        <img :src="coverUrl(id)" loading="lazy" @error="onCoverError(idx)" @load="idx === 0 && onFirstCoverLoad(id)" />
+        <img v-saved-cover="coverUrl(id)" loading="lazy" @error="onCoverError(idx)" @load="idx === 0 && onFirstCoverLoad(id)" />
       </span>
     </div>
     <p class="nh-nr-name">{{ narrator.name }}</p>

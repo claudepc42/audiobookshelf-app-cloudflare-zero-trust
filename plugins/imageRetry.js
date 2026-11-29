@@ -37,6 +37,9 @@ export async function retryImageLoad(img) {
   if (!img || !img.getAttribute('src')) return
   const current = img.getAttribute('src')
 
+  // A saved copy handed out by the v-saved-cover directive: the directive deals with a copy that will not load
+  if (current.startsWith('blob:') && !isShowingSaved(img)) return
+
   // The saved copy itself would not load: back to the live URL, and do not try the saved copy again
   if (isShowingSaved(img)) {
     const live = img.dataset.liveUrl

@@ -3,7 +3,7 @@
     <h2 class="nh-rf-heading">{{ strings.title }}</h2>
     <div class="nh-rf-scroll">
       <button v-for="row in rows" :key="row.id" type="button" class="nh-rf-card" @click="openSheet(row)">
-        <div class="nh-rf-cover" :style="{ backgroundImage: `url(${coverUrl(row.id)})` }" />
+        <div class="nh-rf-cover" v-saved-cover.bg="coverUrl(row.id)" />
         <p class="nh-rf-title">{{ row.info.title }}</p>
         <p class="nh-rf-cta">
           <span class="nh-rt-stars">★★★★★</span>
@@ -20,7 +20,7 @@
           <button type="button" class="nh-rt-modal-x" @click="closeSheet">×</button>
         </div>
         <div class="nh-rf-sheet-top">
-          <div class="nh-rf-sheet-cover" :style="{ backgroundImage: `url(${coverUrl(activeRow.id)})` }" />
+          <div class="nh-rf-sheet-cover" v-saved-cover:mid.bg="coverUrl(activeRow.id)" />
           <div class="nh-rf-sheet-meta">
             <p class="nh-rf-sheet-t">{{ activeRow.info.title }}</p>
             <p class="nh-rf-sheet-a">{{ activeRow.info.author }}</p>

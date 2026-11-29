@@ -6,8 +6,8 @@
       v-for="(slide, i) in slides"
       :key="`bg-${slide.id}`"
       class="nh-slide-bg absolute inset-0 transition-opacity duration-700"
+      v-saved-cover:full.bg="coverSrc(slide)"
       :style="{
-        backgroundImage: `url(${coverSrc(slide)})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         opacity: activeIndex === i ? 1 : 0,
@@ -147,7 +147,7 @@
              for the reserved stack (label+gap+title+author+pills+description
              +gap+Continue) so the cover's bottom lands 10px above the bar. -->
         <img
-          :src="coverSrc(slide)"
+          v-saved-cover:mid="coverSrc(slide)"
           class="object-cover flex-shrink-0"
           style="width: 128px; height: 205px; border-radius: 14px; box-shadow: 0 14px 44px rgba(0,0,0,0.72); align-self: flex-start; margin-top: 7px"
           :alt="itemTitle(slide)"

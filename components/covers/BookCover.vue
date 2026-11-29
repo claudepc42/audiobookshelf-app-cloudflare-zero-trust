@@ -62,15 +62,22 @@ export default {
       imageReady: false,
       retryCount: 0,
       retryTimer: null,
-      // Object URL of the saved copy, shown when the server cover could not be loaded
-      cachedSrc: null
+      // What the <img> shows: the saved copy of the cover (object URL) or, when it could not be saved, the live URL.
+      // Empty until $coverCache has found it (a moment, since saved copies are on the phone).
+      resolvedSrc: null
     }
   },
   watch: {
     cover() {
       this.imageFailed = false
       this.retryCount = 0
-      this.cachedSrc = null
+    },
+    // Immediate: also runs when the card is first built
+    fullCoverUrl: {
+      immediate: true,
+      handler(url) {
+        this.startCover(url)
+      }
     }
   },
   computed: {
@@ -128,11 +135,12 @@ export default {
       var store = this.$store || this.$nuxt.$store
       return store.getters['globals/getLibraryItemCoverSrc'](this.libraryItem, this.placeholderUrl, this.raw)
     },
-    // Same URL plus a retry counter, so the browser makes a new request after a failed load
+    // A live URL gets a retry counter added, so the browser makes a new request after a failed load
     imgSrc() {
-      if (this.cachedSrc) return this.cachedSrc
-      if (!this.retryCount || !this.fullCoverUrl) return this.fullCoverUrl
-      return `${this.fullCoverUrl}${this.fullCoverUrl.includes('?') ? '&' : '?'}retry=${this.retryCount}`
+      const src = this.resolvedSrc
+      if (!src) return undefined
+      if (!this.retryCount || src.startsWith('blob:')) return src
+      return `${src}${src.includes('?') ? '&' : '?'}retry=${this.retryCount}`
     },
     cover() {
       return this.media.coverPath || this.placeholderUrl
@@ -151,14 +159,36 @@ export default {
       if (this.sizeMultiplier < 0.5) return 0
       return this.sizeMultiplier
     },
+    // Saved size to use: small covers (lists, search results, collection thumbnails) take the light 500 px copy,
+    // big ones (book page) the 1000 px copy. Full-screen and player views pass `raw` and get the original.
+    coverTier() {
+      return this.width > 160 ? 'mid' : 'card'
+    },
     authorBottom() {
       return 0.75 * this.sizeMultiplier
     }
   },
   methods: {
+    // Saved copy first (no request), then a freshly saved one, then the live URL; see plugins/coverCache.js
+    startCover(url) {
+      this.stopCover()
+      this.resolvedSrc = null
+      if (!url) return
+      this.stopCoverCb = this.$coverCache.use(
+        url,
+        (src) => {
+          this.resolvedSrc = src
+        },
+        this.coverTier
+      )
+    },
+    stopCover() {
+      if (this.stopCoverCb) this.stopCoverCb()
+      this.stopCoverCb = null
+    },
     setCoverBg() {
-      if (this.$refs.coverBg) {
-        this.$refs.coverBg.style.backgroundImage = `url("${this.cachedSrc || this.fullCoverUrl}")`
+      if (this.$refs.coverBg && this.resolvedSrc) {
+        this.$refs.coverBg.style.backgroundImage = `url("${this.resolvedSrc}")`
       }
     },
     imageLoaded() {
@@ -180,24 +210,18 @@ export default {
         }
       }
 
-      // Keep a copy of the server cover so it can still be shown when a later load fails
-      if (!this.cachedSrc && !this.isLocal && !this.downloadCover) this.$coverCache?.remember(this.fullCoverUrl)
+      // Shown from the live URL (the copy could not be saved earlier): try to save one for next time
+      if (!this.isLocal && !this.downloadCover && this.resolvedSrc && !this.resolvedSrc.startsWith('blob:')) this.$coverCache?.remember(this.fullCoverUrl, this.coverTier)
 
       this.$emit('imageLoaded', this.fullCoverUrl)
     },
-    async imageError(err) {
+    imageError(err) {
       console.error('ImgError', err)
-      // First choice for a server cover that failed: the saved copy of it, if there is one
-      if (!this.isLocal && !this.downloadCover) {
-        if (!this.cachedSrc) {
-          const saved = await this.$coverCache?.fallbackUrl(this.fullCoverUrl)
-          if (saved) {
-            this.cachedSrc = saved
-            return
-          }
-        } else {
-          this.cachedSrc = null // the saved copy itself would not load
-        }
+      // The saved copy itself would not load: forget it and use the live cover
+      if (this.resolvedSrc && this.resolvedSrc.startsWith('blob:')) {
+        this.$coverCache?.forget(this.fullCoverUrl)
+        this.resolvedSrc = this.fullCoverUrl
+        return
       }
       // Server covers can fail only because the connection dropped (dead zone), and a failed image is
       // never re-requested on its own. Retry with a growing delay before showing the failed state.
@@ -213,16 +237,12 @@ export default {
     },
     // The connection came back: give a cover that ran out of retries a fresh start
     onOnline() {
-      // Showing a saved copy: go back to the live cover now that the connection is back
-      if (this.cachedSrc) {
-        this.cachedSrc = null
-        this.retryCount++
-        return
-      }
       if (!this.imageFailed) return
       this.imageFailed = false
       this.loading = true
       this.retryCount++
+      // Start over: with the connection back, the copy can be saved now
+      this.startCover(this.fullCoverUrl)
     }
   },
   mounted() {
@@ -230,6 +250,7 @@ export default {
   },
   beforeDestroy() {
     clearTimeout(this.retryTimer)
+    this.stopCover()
     window.removeEventListener('online', this.onOnline)
   }
 }
