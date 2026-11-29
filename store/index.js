@@ -407,6 +407,7 @@ export const state = () => ({
   isCasting: false,
   isCastAvailable: false,
   attemptingConnection: false,
+  cfSessionExpired: false, // the Cloudflare login needs renewing (top-bar shield turns red)
   socketConnected: false,
   networkConnected: false,
   networkConnectionType: null,
@@ -647,6 +648,9 @@ export const mutations = {
   },
   setAttemptingConnection(state, val) {
     state.attemptingConnection = val
+  },
+  setCfSessionExpired(state, val) {
+    state.cfSessionExpired = !!val
   },
   setPlayerPlaying(state, val) {
     state.playerIsPlaying = val

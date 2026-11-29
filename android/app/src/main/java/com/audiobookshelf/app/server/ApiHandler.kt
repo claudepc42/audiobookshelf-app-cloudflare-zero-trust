@@ -132,6 +132,7 @@ class ApiHandler(var ctx:Context) {
     val address = config?.address ?: DeviceManager.serverAddress
     val token = config?.token ?: DeviceManager.token
     val requestUrl = "${address}$endpoint"
+    if (config == null) com.audiobookshelf.app.device.EndpointResolver.noteUse(DeviceManager.serverConnectionConfig, requestUrl)
 
     try {
       val builder = Request.Builder()
@@ -154,6 +155,7 @@ class ApiHandler(var ctx:Context) {
     val requestBody = payload?.toString()?.toRequestBody(mediaType) ?: EMPTY_REQUEST
     val requestUrl = "${address}$endpoint"
     Log.d(tag, "postRequest to $requestUrl")
+    if (config == null) com.audiobookshelf.app.device.EndpointResolver.noteUse(DeviceManager.serverConnectionConfig, requestUrl)
     try {
       val builder = Request.Builder().post(requestBody)
         .url(requestUrl).addHeader("Authorization", "Bearer ${token}")
@@ -172,6 +174,7 @@ class ApiHandler(var ctx:Context) {
     val mediaType = "application/json; charset=utf-8".toMediaType()
     val requestBody = payload.toString().toRequestBody(mediaType)
     val requestUrl = "${DeviceManager.serverAddress}$endpoint"
+    com.audiobookshelf.app.device.EndpointResolver.noteUse(DeviceManager.serverConnectionConfig, requestUrl)
     try {
       val builder = Request.Builder().patch(requestBody)
         .url(requestUrl).addHeader("Authorization", "Bearer ${DeviceManager.token}")

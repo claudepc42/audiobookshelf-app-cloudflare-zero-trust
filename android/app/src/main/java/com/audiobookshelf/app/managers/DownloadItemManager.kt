@@ -15,6 +15,7 @@ import com.anggrayudi.storage.media.FileDescription
 import com.audiobookshelf.app.MainActivity
 import com.audiobookshelf.app.data.DownloadUsingCellularSetting
 import com.audiobookshelf.app.device.DeviceManager
+import com.audiobookshelf.app.device.EndpointResolver
 import com.audiobookshelf.app.device.FolderScanner
 import com.audiobookshelf.app.models.DownloadItem
 import com.audiobookshelf.app.models.DownloadItemPart
@@ -100,6 +101,51 @@ class DownloadItemManager(
    * something else could be answering. The access token travels as a header instead of in the URL, so
    * it isn't written to logs or frozen into the URL when the item is queued.
    */
+  // When each running part started and which route it was given, for the line written to Settings > Logs when it ends
+  private class PartRun(val startedAt: Long, val route: String)
+  private val partRuns = ConcurrentHashMap<String, PartRun>()
+
+  /**
+   * Makes sure the route is fresh when a part starts: the stored one can be minutes old, and one missed
+   * 1-second LAN check used to send a whole file through Cloudflare. A longer re-check runs when the LAN
+   * isn't the route in use. At most once a minute, so a book with many files isn't held up by a wait
+   * before each one when the LAN isn't there (away from home). Skipped on the main thread, where
+   * network calls aren't allowed.
+   */
+  @Volatile private var lastRouteRecheckAt = 0L
+
+  private fun refreshRouteForDownload() {
+    val config = DeviceManager.serverConnectionConfig ?: return
+    if (config.localAddress.isNullOrEmpty() || EndpointResolver.isUsingLan(config)) return
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return
+    val now = System.currentTimeMillis()
+    if (now - lastRouteRecheckAt < 60_000L) return
+    lastRouteRecheckAt = now
+    try {
+      EndpointResolver.resolve(config, force = true, probeTimeoutMs = 3000L)
+    } catch (e: Exception) {
+      Log.e(tag, "Route re-check before download failed", e)
+    }
+  }
+
+  /** Writes one line to Settings > Logs when a part starts: which route and which downloader it got */
+  private fun noteDownloadStart(part: DownloadItemPart, url: String, downloader: String) {
+    val config = DeviceManager.serverConnectionConfig
+    EndpointResolver.noteUse(config, url)
+    val route = EndpointResolver.routeLabel(config, url)
+    partRuns[part.id] = PartRun(System.currentTimeMillis(), route)
+    AbsLogger.info(tag, "Download of \"${part.filename}\" started on the $route ($downloader)")
+  }
+
+  /** Writes the result line when a part ends: size, time, average speed and the route it used */
+  private fun noteDownloadEnd(part: DownloadItemPart) {
+    val run = partRuns.remove(part.id) ?: return
+    val seconds = maxOf(1L, (System.currentTimeMillis() - run.startedAt) / 1000)
+    val mb = part.bytesDownloaded / 1_048_576.0
+    val state = if (part.failed) "FAILED" else "finished"
+    AbsLogger.info(tag, "Download of \"${part.filename}\" $state: ${"%.1f".format(mb)} MB in ${seconds}s (${"%.1f".format(mb / seconds)} MB/s) on the ${run.route}")
+  }
+
   private fun requestHeaders(url: String): Map<String, String> {
     val headers = LinkedHashMap<String, String>()
     ApiHandler.customHeadersFor(url, DeviceManager.serverConnectionConfig)?.let { headers.putAll(it) }
@@ -203,6 +249,7 @@ class DownloadItemManager(
   /** Starts one part. A part that can't even start is marked failed rather than left pending. */
   private fun startPart(part: DownloadItemPart) {
     try {
+      refreshRouteForDownload()
       // Which downloader a part uses is decided once, here: the address it resolves to can change
       // later (LAN to primary), and the watcher must keep treating it the same way
       when {
@@ -239,6 +286,7 @@ class DownloadItemManager(
             }
 
     val url = downloadItemPart.serverUrl
+    noteDownloadStart(downloadItemPart, url, "in-app downloader")
     Log.d(tag, "Start internal download to destination path ${downloadItemPart.finalDestinationPath}")
     downloadItemPart.downloadId = 1
     currentDownloadItemParts.add(downloadItemPart)
@@ -250,6 +298,7 @@ class DownloadItemManager(
     // The system downloader doesn't always create the folders of a temp file path
     downloadItemPart.destinationUri.path?.let { File(it).parentFile?.mkdirs() }
     val url = downloadItemPart.serverUrl
+    noteDownloadStart(downloadItemPart, url, "system downloader")
     val wifiOnly = DeviceManager.deviceData.deviceSettings?.downloadUsingCellular == DownloadUsingCellularSetting.NEVER
     val dlRequest = downloadItemPart.getDownloadRequest(url, requestHeaders(url), wifiOnly)
     val downloadId = downloadManager.enqueue(dlRequest)
@@ -289,6 +338,7 @@ class DownloadItemManager(
       }
     }
     val url = downloadItemPart.serverUrl
+    noteDownloadStart(downloadItemPart, url, "in-app downloader")
     Log.d(tag, "Start OkHttp external download to $tempPath")
     downloadItemPart.downloadId = 1
     currentDownloadItemParts.add(downloadItemPart)
@@ -339,6 +389,7 @@ class DownloadItemManager(
   }
 
   private fun removePart(downloadItemPart: DownloadItemPart) {
+    noteDownloadEnd(downloadItemPart)
     currentDownloadItemParts.remove(downloadItemPart)
     lastEmitted.remove(downloadItemPart.id)
   }

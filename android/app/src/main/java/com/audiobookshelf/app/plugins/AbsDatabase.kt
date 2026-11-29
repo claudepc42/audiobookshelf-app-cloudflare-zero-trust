@@ -231,6 +231,24 @@ class AbsDatabase : Plugin() {
     }
   }
 
+  /**
+   * Which route native requests are using, for the top-bar icons: whether the LAN address is the one in
+   * use, and how long ago a request last went out on each route (-1 = not this run).
+   */
+  @PluginMethod
+  fun getRouteStatus(call: PluginCall) {
+    val config = DeviceManager.serverConnectionConfig
+    val now = System.currentTimeMillis()
+    val primaryAt = com.audiobookshelf.app.device.EndpointResolver.lastPrimaryUseAt
+    val lanAt = com.audiobookshelf.app.device.EndpointResolver.lastLanUseAt
+    val result = JSObject()
+    result.put("lanConfigured", !config?.localAddress.isNullOrEmpty())
+    result.put("usingLan", com.audiobookshelf.app.device.EndpointResolver.isUsingLan(config))
+    result.put("primaryUsedMsAgo", if (primaryAt == 0L) -1L else now - primaryAt)
+    result.put("lanUsedMsAgo", if (lanAt == 0L) -1L else now - lanAt)
+    call.resolve(result)
+  }
+
   @PluginMethod
   fun getEffectiveAddress(call: PluginCall) {
     val result = JSObject()

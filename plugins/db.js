@@ -135,6 +135,11 @@ class DbService {
   getEffectiveAddress() {
     return AbsDatabase.getEffectiveAddress().then((data) => data?.address || null)
   }
+
+  // Which route native requests use, for the top-bar icons: { lanConfigured, usingLan, primaryUsedMsAgo, lanUsedMsAgo }
+  getRouteStatus() {
+    return AbsDatabase.getRouteStatus()
+  }
 }
 
 export default ({ app, store }, inject) => {

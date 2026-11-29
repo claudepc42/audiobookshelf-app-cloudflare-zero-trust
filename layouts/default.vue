@@ -663,6 +663,7 @@ export default {
       if (this.cfRefreshInProgress || (this.$platform !== 'android' && this.$platform !== 'ios')) return
       const serverConfig = this.$store.state.user.serverConnectionConfig
       if (!serverConfig?.address) return
+      this.$store.commit('setCfSessionExpired', true)
       this.cfRefreshInProgress = true
       try {
         // Native code already checked the session before notifying, so skip the probe

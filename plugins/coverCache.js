@@ -259,12 +259,8 @@ class CoverCache {
       const row = await this.tx(['blobs'], 'readonly', (t) => reqAsPromise(t.objectStore('blobs').get(source.key)))
       if (!row || !row.blob) throw new Error('bigger copy unreadable')
       const width = TIERS.card.width
-      let bitmap
-      try {
-        bitmap = await createImageBitmap(row.blob, { resizeWidth: width, resizeQuality: 'medium' })
-      } catch (e) {
-        bitmap = await createImageBitmap(row.blob)
-      }
+      // Decode at the saved size to learn its real width: a copy that is already 500 px or less is kept as is
+      const bitmap = await createImageBitmap(row.blob)
       let blob = row.blob
       try {
         if (bitmap.width > width) {

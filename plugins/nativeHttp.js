@@ -133,7 +133,10 @@ export default function ({ store, $db, $socket }, inject) {
         } catch (e) {
           return { status: 'unknown' }
         }
-        if (!probeResult?.isCfProtected || probeResult?.cookiesValid) return { status: 'ok' }
+        if (!probeResult?.isCfProtected || probeResult?.cookiesValid) {
+          store.commit('setCfSessionExpired', false)
+          return { status: 'ok' }
+        }
         // A timeout during the cookie check says nothing about the cookie: keep it, skip the login
         if (probeResult?.cookiesUnknown) return { status: 'unknown' }
       }
@@ -152,6 +155,7 @@ export default function ({ store, $db, $socket }, inject) {
         const savedConfig = await $db.setServerConnectionConfig(updatedConfig)
         const finalConfig = savedConfig || updatedConfig
         store.commit('user/setServerConnectionConfig', finalConfig)
+        store.commit('setCfSessionExpired', false)
         return { status: 'refreshed', config: finalConfig }
       } catch (e) {
         return { status: 'failed' }

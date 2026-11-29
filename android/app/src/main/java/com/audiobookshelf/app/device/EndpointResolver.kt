@@ -32,6 +32,34 @@ object EndpointResolver {
   @Volatile private var resolvedAt: Long = 0L
   private val resolveLock = Any()
 
+  // When native requests last actually went out on each route (0 = never this run). Only recorded when
+  // the server has a LAN address, since otherwise there is only one route. The top-bar shield reads this:
+  // a request on the primary (Cloudflare) address while the LAN is in use is what it exists to show.
+  @Volatile var lastPrimaryUseAt: Long = 0L
+    private set
+  @Volatile var lastLanUseAt: Long = 0L
+    private set
+
+  /** True if [url] is on the server at [base]: compared up to the end of the address, so ":1" never matches ":13379" */
+  private fun isOn(base: String, url: String): Boolean {
+    val b = base.trimEnd('/')
+    return url == b || url.startsWith("$b/") || url.startsWith("$b?")
+  }
+
+  /** Records that a request to [url] was sent for [config] (see [lastPrimaryUseAt]). */
+  fun noteUse(config: ServerConnectionConfig?, url: String) {
+    val local = config?.localAddress
+    if (config == null || local.isNullOrEmpty()) return
+    val now = System.currentTimeMillis()
+    if (isOn(local, url)) lastLanUseAt = now else if (isOn(config.address, url)) lastPrimaryUseAt = now
+  }
+
+  /** "LAN" or "Cloudflare/primary" for a URL, for log lines (the address itself is never logged) */
+  fun routeLabel(config: ServerConnectionConfig?, url: String): String {
+    val local = config?.localAddress
+    return if (!local.isNullOrEmpty() && isOn(local, url)) "LAN address" else "primary address"
+  }
+
   private val probeClient = OkHttpClient.Builder()
     .connectTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -68,13 +96,13 @@ object EndpointResolver {
    * time, and one that arrives right after another for the same server reuses its result unless
    * [force] is set (a network change).
    */
-  fun resolve(config: ServerConnectionConfig?, force: Boolean = false) {
+  fun resolve(config: ServerConnectionConfig?, force: Boolean = false, probeTimeoutMs: Long = PROBE_TIMEOUT_MS) {
     if (config == null) return
     synchronized(resolveLock) {
       val key = keyOf(config)
       if (!force && resolvedKey == key && System.currentTimeMillis() - resolvedAt < RESOLVE_REUSE_MS) return
       val local = config.localAddress
-      val useLan = !local.isNullOrEmpty() && probe(local)
+      val useLan = !local.isNullOrEmpty() && probe(local, probeTimeoutMs)
       setResolved(config, key, if (useLan && local != null) local else config.address)
     }
   }
@@ -130,10 +158,11 @@ object EndpointResolver {
    * known LAN address is a different threat model this check is not intended to
    * cover.
    */
-  private fun probe(address: String): Boolean {
+  private fun probe(address: String, timeoutMs: Long = PROBE_TIMEOUT_MS): Boolean {
     return try {
       val request = Request.Builder().url("$address/status").get().build()
-      val response = probeClient.newCall(request).execute()
+      val client = if (timeoutMs == PROBE_TIMEOUT_MS) probeClient else probeClient.newBuilder().connectTimeout(timeoutMs, TimeUnit.MILLISECONDS).readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+      val response = client.newCall(request).execute()
       val body = response.body?.string()
       response.close()
 
