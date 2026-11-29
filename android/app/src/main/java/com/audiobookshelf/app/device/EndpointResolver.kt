@@ -12,6 +12,7 @@ import kotlin.concurrent.thread
 object EndpointResolver {
   private const val tag = "EndpointResolver"
   private const val PROBE_TIMEOUT_MS = 1000L
+  private const val RETRY_PROBE_TIMEOUT_MS = 4000L
 
   // A resolve that finishes within this long of the last one for the same server reuses its result.
   // Resolves are triggered from config saves, network changes, the app returning to the foreground
@@ -102,7 +103,14 @@ object EndpointResolver {
       val key = keyOf(config)
       if (!force && resolvedKey == key && System.currentTimeMillis() - resolvedAt < RESOLVE_REUSE_MS) return
       val local = config.localAddress
-      val useLan = !local.isNullOrEmpty() && probe(local, probeTimeoutMs)
+      var useLan = !local.isNullOrEmpty() && probe(local, probeTimeoutMs)
+      // One missed quick check is not enough to leave a LAN that was working: a busy connection (a big
+      // download, a streaming buffer) can answer slower than 1 s. Try once more with a longer wait before
+      // dropping to the primary. Only when the LAN was already in use, so a start away from home stays fast.
+      val wasOnLan = !local.isNullOrEmpty() && resolvedForConfigId == config.id && effectiveAddress == local
+      if (!useLan && wasOnLan && local != null) {
+        useLan = probe(local, RETRY_PROBE_TIMEOUT_MS)
+      }
       setResolved(config, key, if (useLan && local != null) local else config.address)
     }
   }

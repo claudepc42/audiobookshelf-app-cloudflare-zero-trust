@@ -60,6 +60,8 @@ class HostFilteredHttpDataSource(
     val config = configSupplier()
     val isPrimary = sameOrigin(dataSpec.uri, config?.address)
     val isLan = !isPrimary && sameOrigin(dataSpec.uri, config?.localAddress)
+    // Streaming counts for the top-bar shield and LAN icon like every other native request
+    com.audiobookshelf.app.device.EndpointResolver.noteUse(config, dataSpec.uri.toString())
 
     appliedHeaderNames.forEach { delegate.clearRequestProperty(it) }
     val headers: Map<String, String> = if (isPrimary) config?.customHeaders ?: emptyMap() else emptyMap()
