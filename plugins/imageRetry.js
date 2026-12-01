@@ -15,6 +15,27 @@ const gaveUp = new Set()
 const showingSaved = new Set()
 
 const baseSrc = (src) => (src || '').replace(RETRY_PARAM, '')
+
+// Offline, a timed retry cannot succeed: it only sends requests that fail. Wait for the 'online' event instead.
+export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
+
+// One shared timer per cover and attempt number, whoever asks (a card, the carousel, a series stack, BookCover).
+// They all fire together with the same retry number in the URL, so the WebView sends one request, not one each.
+const pendingRetries = new Map()
+export function scheduleCoverRetry(base, attempt, run) {
+  const key = `${base}|${attempt}`
+  let runs = pendingRetries.get(key)
+  if (!runs) {
+    runs = new Set()
+    pendingRetries.set(key, runs)
+    setTimeout(() => {
+      pendingRetries.delete(key)
+      runs.forEach((fn) => fn())
+    }, RETRY_BASE_MS * Math.pow(2, attempt))
+  }
+  runs.add(run)
+  return () => runs.delete(run)
+}
 const getCoverCache = () => (typeof window !== 'undefined' && window.$nuxt ? window.$nuxt.$coverCache : null)
 
 // True while the img is showing the saved copy we put there (the card may since have been reused)
@@ -71,16 +92,17 @@ export async function retryImageLoad(img) {
   }
 
   const attempt = Number(img.dataset.retries || 0)
-  if (attempt >= MAX_RETRIES) {
+  // Out of retries, or offline (no point asking): the 'online' event gives it another go
+  if (attempt >= MAX_RETRIES || isOffline()) {
     gaveUp.add(img)
     return
   }
   img.dataset.retries = String(attempt + 1)
-  setTimeout(() => {
+  scheduleCoverRetry(base, attempt, () => {
     // Gone from the page, or showing a different picture by now
     if (!img.isConnected || baseSrc(img.getAttribute('src')) !== base) return
     img.src = `${base}${base.includes('?') ? '&' : '?'}retry=${attempt + 1}`
-  }, RETRY_BASE_MS * Math.pow(2, attempt))
+  })
 }
 
 if (typeof window !== 'undefined') {

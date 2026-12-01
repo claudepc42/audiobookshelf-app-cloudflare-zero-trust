@@ -34,10 +34,10 @@
 </template>
 
 <script>
-const MAX_RETRIES = 5
-const RETRY_BASE_MS = 2000
-
 import { Capacitor } from '@capacitor/core'
+import { scheduleCoverRetry, isOffline } from '@/plugins/imageRetry'
+
+const MAX_RETRIES = 5
 
 export default {
   props: {
@@ -61,7 +61,7 @@ export default {
       showCoverBg: false,
       imageReady: false,
       retryCount: 0,
-      retryTimer: null,
+      cancelRetry: null,
       // What the <img> shows: the saved copy of the cover (object URL) or, when it could not be saved, the live URL.
       // Empty until $coverCache has found it (a moment, since saved copies are on the phone).
       resolvedSrc: null
@@ -225,11 +225,13 @@ export default {
       }
       // Server covers can fail only because the connection dropped (dead zone), and a failed image is
       // never re-requested on its own. Retry with a growing delay before showing the failed state.
-      if (!this.isLocal && !this.downloadCover && this.retryCount < MAX_RETRIES) {
-        clearTimeout(this.retryTimer)
-        this.retryTimer = setTimeout(() => {
+      // Offline: wait for the 'online' event (onOnline) instead of sending requests that cannot succeed.
+      // The retry timer is shared with the other places showing the same cover (plugins/imageRetry.js).
+      if (!this.isLocal && !this.downloadCover && this.retryCount < MAX_RETRIES && !isOffline()) {
+        if (this.cancelRetry) this.cancelRetry()
+        this.cancelRetry = scheduleCoverRetry(this.fullCoverUrl, this.retryCount, () => {
           this.retryCount++
-        }, RETRY_BASE_MS * Math.pow(2, this.retryCount))
+        })
         return
       }
       this.loading = false
@@ -249,7 +251,7 @@ export default {
     window.addEventListener('online', this.onOnline)
   },
   beforeDestroy() {
-    clearTimeout(this.retryTimer)
+    if (this.cancelRetry) this.cancelRetry()
     this.stopCover()
     window.removeEventListener('online', this.onOnline)
   }
