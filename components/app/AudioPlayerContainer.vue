@@ -418,19 +418,32 @@ export default {
       const serverProgress = await this.getServerMediaProgressForCurrentSession()
       if (!serverProgress || this.currentPlaybackSession?.id !== session.id) return
 
-      const difference = (serverProgress.currentTime || 0) - startPosition
-      if (Math.abs(difference) <= 10) return
+      // The position the screen reports can be old: when the audio kept playing in the background or in the
+      // car, the screen stopped updating and only catches up when the app comes to the front. That old value
+      // made the phone's own sync, sent seconds earlier, look like a change from another device. Ask the
+      // player itself where it is.
+      let phonePosition = startPosition
+      try {
+        const now = await AbsAudioPlayer.getCurrentTime()
+        if (now && typeof now.value === 'number' && now.value > 0) phonePosition = now.value
+      } catch (e) {}
+      if (this.currentPlaybackSession?.id !== session.id) return
+
+      // Only a server that is AHEAD of the phone is a conflict. A phone that is ahead has simply listened
+      // since the last sync (every 15 s, which is 18 s of a book at 1.2x), and its next sync updates the server.
+      const difference = (serverProgress.currentTime || 0) - phonePosition
+      if (difference <= 10) return
       // A server that is simply behind (this phone has the newer listening) is not a conflict
       if ((serverProgress.lastUpdate || 0) <= localLastUpdate) return
 
-      console.log('[AudioPlayerContainer] server position differs from start position', serverProgress.currentTime, 'vs', startPosition)
+      console.log('[AudioPlayerContainer] server position differs from start position', serverProgress.currentTime, 'vs', phonePosition)
       // Both timestamps go to the in-app logs, so an unexpected prompt can be traced to what was stale
       AbsLogger.info({
         tag: 'serverposition',
-        message: `Position prompt shown: phone ${Math.round(startPosition)}s, server ${Math.round(serverProgress.currentTime || 0)}s (phone is ${Math.round(startPosition - (serverProgress.currentTime || 0))}s from the server). Server progress last updated ${new Date(serverProgress.lastUpdate).toISOString()}, this phone's saved progress last updated ${localLastUpdate ? new Date(localLastUpdate).toISOString() : 'never'} (item ${session.libraryItemId})`
+        message: `Position prompt shown: phone ${Math.round(phonePosition)}s (screen said ${Math.round(startPosition)}s), server ${Math.round(serverProgress.currentTime || 0)}s (phone is ${Math.round(phonePosition - (serverProgress.currentTime || 0))}s from the server). Server progress last updated ${new Date(serverProgress.lastUpdate).toISOString()}, this phone's saved progress last updated ${localLastUpdate ? new Date(localLastUpdate).toISOString() : 'never'} (item ${session.libraryItemId})`
       })
       this.$refs.audioPlayer?.pause()
-      this.serverPositionPrompt = { serverTime: serverProgress.currentTime || 0, startTime: startPosition, serverUpdatedAt: serverProgress.lastUpdate || 0, mediaProgress: serverProgress }
+      this.serverPositionPrompt = { serverTime: serverProgress.currentTime || 0, startTime: phonePosition, serverUpdatedAt: serverProgress.lastUpdate || 0, mediaProgress: serverProgress }
       this.showServerPositionModal = true
     },
     async useServerPosition() {
