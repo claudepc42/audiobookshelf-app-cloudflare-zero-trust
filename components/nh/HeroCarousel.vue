@@ -575,7 +575,7 @@ export default {
     syncAdvanceTimer() {
       const canAdvance = !this.heroPaused && this.advanceSeconds > 0 && this.slides.length > 1
       if (canAdvance && !this.advanceInterval) {
-        this.syncAdvanceTimer()
+        this.advanceInterval = setInterval(this.checkAutoAdvance, 1000)
       } else if (!canAdvance && this.advanceInterval) {
         clearInterval(this.advanceInterval)
         this.advanceInterval = null
@@ -780,7 +780,7 @@ export default {
       // localStorage unavailable — default to not paused
     }
     this.lastAdvanceTime = Date.now()
-    this.advanceInterval = setInterval(this.checkAutoAdvance, 1000)
+    this.syncAdvanceTimer()
     this.publishActiveCover()
   },
   beforeDestroy() {

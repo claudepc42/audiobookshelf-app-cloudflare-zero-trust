@@ -54,7 +54,10 @@ export default {
     },
     async buildCoverImg(coverData, bgCoverWidth, offsetLeft, zIndex, forceCoverBg = false) {
       // The saved copy of the cover (or the live URL when it could not be saved)
-      var src = await this.$coverCache.once(coverData.coverUrl)
+      // Series cards are mounted by hand with no parent, so `this.$coverCache` is undefined here (Nuxt reads
+      // injected plugins from the root instance's options): take it from the app instance instead.
+      var coverCache = this.$coverCache || (typeof window !== 'undefined' && window.$nuxt ? window.$nuxt.$coverCache : null)
+      var src = coverCache ? await coverCache.once(coverData.coverUrl) : coverData.coverUrl
 
       var showCoverBg =
         forceCoverBg ||
