@@ -425,7 +425,7 @@ class ApiHandler(var ctx:Context) {
    * by a different audiobookshelf server, which would receive the refresh token (and a 401 from it
    * would look like a dead session).
    */
-  private fun doRefreshRequest(serverConnectionConfigId: String, refreshToken: String, originalRequest: Request, httpClient: OkHttpClient?, callback: (JSObject) -> Unit, attempt: Int) {
+  private fun doRefreshRequest(serverConnectionConfigId: String, refreshToken: String, originalRequest: Request, httpClient: OkHttpClient?, callback: (JSObject) -> Unit, attempt: Int, noReplyRetried: Boolean = false) {
     fun failTransient(logMessage: String, error: JSObject = transientRefreshError()) {
       AbsLogger.error(tag, "handleTokenRefresh: $logMessage for server ${DeviceManager.serverConnectionConfigString} — failing this request only, not logging out")
       finishTokenRefresh(null, originalRequest, httpClient, callback, error)
@@ -457,7 +457,17 @@ class ApiHandler(var ctx:Context) {
       client.newCall(refreshRequest).enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
           Log.e(tag, "handleTokenRefresh: Failed to connect to refresh endpoint", e)
-          failTransient("Failed to connect to refresh endpoint (error: ${e.message})")
+          if (!noReplyRetried) {
+            // The server may have received this request and rotated the refresh token while the reply was lost.
+            // It keeps accepting the old token for a few minutes and hands back the new one, so ask once more
+            // with the same token. One extra request, only when no reply arrived.
+            AbsLogger.info(tag, "handleTokenRefresh: No reply from the refresh endpoint (error: ${e.message}) — trying once more in 3 seconds")
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+              doRefreshRequest(serverConnectionConfigId, refreshToken, originalRequest, httpClient, callback, attempt, noReplyRetried = true)
+            }, 3000)
+          } else {
+            failTransient("Failed to connect to refresh endpoint (error: ${e.message})")
+          }
         }
 
         override fun onResponse(call: Call, response: Response) {

@@ -382,6 +382,7 @@ export default function ({ store, $db, $socket }, inject) {
       // after a failed attempt and retrying with the fresh token instead of declaring the
       // session dead. Up to 2 attempts total.
       let lastError = null
+      let retriedNoReply = false
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const tokens = await this.refreshAccessToken(refreshToken, config)
@@ -393,6 +394,16 @@ export default function ({ store, $db, $socket }, inject) {
             // Rate-limited, not invalid — never grounds for a forced logout.
             err.isRateLimited = true
             throw err
+          }
+          if (err?.isNoReply && !retriedNoReply) {
+            // The reply may have been lost after the server rotated the refresh token. The server keeps
+            // accepting the old token for a few minutes and returns the new one, so ask once more with the
+            // same token. One extra request, only when no reply arrived.
+            retriedNoReply = true
+            AbsLogger.info({ tag: 'nativeHttp', message: `handleTokenRefresh: No reply from /auth/refresh for server ${serverLabel} — trying once more in 3 seconds` })
+            await new Promise((resolve) => setTimeout(resolve, 3000))
+            attempt--
+            continue
           }
           if (!err?.isDeadSession) {
             // Network error, timeout, 5xx, unparseable body, a failure saving the new tokens —
@@ -495,12 +506,15 @@ export default function ({ store, $db, $socket }, inject) {
         })
       } catch (error) {
         console.error('[nativeHttp] Failed to refresh access token:', error)
-        throw new Error('Failed to refresh access token')
+        const noReplyErr = new Error('Failed to refresh access token')
+        // No answer at all: the server may have received the request and rotated the token anyway
+        noReplyErr.isNoReply = true
+        throw noReplyErr
       }
 
       if (response.status !== 200) {
         console.error('[nativeHttp] Token refresh request failed:', response.status)
-        AbsLogger.error({ tag: 'nativeHttp', message: `refreshAccessToken: /auth/refresh request failed with status ${response.status} for server ${serverConnectionConfig?.name || serverAddress}` })
+        AbsLogger.error({ tag: 'nativeHttp', message: `refreshAccessToken: /auth/refresh request failed with status ${response.status} for server ${serverConnectionConfig?.name || serverAddress}${response.status === 401 || response.status === 403 ? ' (the server no longer accepts the refresh token for this login: it expired, was replaced, or was removed on the server)' : ''}` })
         const err = new Error(`Token refresh failed with status ${response.status}`)
         err.status = response.status
         // Only 401/403 means the server rejected the refresh token itself
