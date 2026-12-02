@@ -13,6 +13,8 @@ export default function ({ store, $db, $socket }, inject) {
   // All of this is keyed by server connection config id, so a refresh for one server is never
   // mistaken for (or waited on by) a request that belongs to another server.
   const refreshPromises = new Map()
+  const inFlightGets = new Map()
+  let duplicateGetsLogged = 0
   const failureHandled = new Set()
   // A refresh that failed for a transient reason (server error, no signal) is not retried for a few
   // seconds: every request that then hit a 401 used to start its own refresh against the failing server
@@ -614,7 +616,23 @@ export default function ({ store, $db, $socket }, inject) {
     },
 
     get(url, options = {}) {
-      return this.request('GET', url, undefined, options)
+      // Measurement only: note in the Logs when an identical GET goes out while the same one is still waiting
+      // (nothing is shared or changed). A few days of logs show whether sharing such requests would be worth building.
+      const key = `${options.serverConnectionConfig?.id || ''}|${url}`
+      const waiting = inFlightGets.get(key) || 0
+      if (waiting > 0 && duplicateGetsLogged < 30) {
+        duplicateGetsLogged++
+        AbsLogger.info({ tag: 'nativeHttp', message: `get: "${url}" requested again while the same request is still waiting (${waiting + 1} at once)` })
+      }
+      inFlightGets.set(key, waiting + 1)
+      const done = () => {
+        const left = (inFlightGets.get(key) || 1) - 1
+        if (left > 0) inFlightGets.set(key, left)
+        else inFlightGets.delete(key)
+      }
+      const promise = this.request('GET', url, undefined, options)
+      promise.then(done, done)
+      return promise
     },
     post(url, data, options = {}) {
       return this.request('POST', url, data, options)
