@@ -2,17 +2,21 @@ package com.audiobookshelf.app.plugins
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import com.audiobookshelf.app.device.DeviceManager
 import com.getcapacitor.JSObject
@@ -191,6 +195,8 @@ class AbsCfZeroTrust : Plugin() {
       CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
       var resolved = false
+      val density = activity.resources.displayMetrics.density
+      fun dp(v: Int) = (v * density).toInt()
 
       // URL indicator so the user can see what host they're authenticating against
       val urlBar = TextView(activity).apply {
@@ -225,12 +231,33 @@ class AbsCfZeroTrust : Plugin() {
         addView(cancelText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
       }
 
+      // What the black screen is, for someone who has never seen it. Sits behind the page, so a real
+      // login form covers it; the quick pass-through of a still-valid session shows it for a moment.
+      val waitingLabel = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        addView(ProgressBar(activity).apply {
+          isIndeterminate = true
+          indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#DDDAD6"))
+        }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        addView(TextView(activity).apply {
+          text = "Cloudflare authenticating…"
+          setTextColor(Color.parseColor("#DDDAD6"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+          gravity = Gravity.CENTER
+          setPadding(0, dp(16), 0, 0)
+        })
+      }
+      // Transparent until a page paints, so the label shows through instead of a blank white or black page
+      webView.setBackgroundColor(Color.TRANSPARENT)
+
       webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
           return false
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+          waitingLabel.visibility = View.GONE
           if (url == null || resolved) return
           val currentHost = try { Uri.parse(url).host ?: "" } catch (e: Exception) { "" }
           urlBar.text = currentHost
@@ -259,7 +286,16 @@ class AbsCfZeroTrust : Plugin() {
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
       ))
-      layout.addView(webView, LinearLayout.LayoutParams(
+      val body = FrameLayout(activity)
+      body.addView(waitingLabel, FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT
+      ))
+      body.addView(webView, FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT
+      ))
+      layout.addView(body, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.MATCH_PARENT
       ))
