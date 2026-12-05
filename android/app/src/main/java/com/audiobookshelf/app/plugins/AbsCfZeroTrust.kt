@@ -231,29 +231,33 @@ class AbsCfZeroTrust : Plugin() {
         addView(cancelText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
       }
 
-      // What the black screen is, for someone who has never seen it. Sits behind the page, so a real
-      // login form covers it; the quick pass-through of a still-valid session shows it for a moment.
+      // What the black screen is, for someone who has never seen it. Sits on top of the page until the first
+      // page has loaded (or failed), then goes away; a still-valid session closes the window before that.
       val waitingLabel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
+        setBackgroundColor(Color.parseColor("#111111"))
         addView(ProgressBar(activity).apply {
           isIndeterminate = true
+          setBackgroundColor(Color.TRANSPARENT)
           indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#DDDAD6"))
         }, LinearLayout.LayoutParams(dp(32), dp(32)))
         addView(TextView(activity).apply {
           text = "Cloudflare authenticating…"
+          setBackgroundColor(Color.TRANSPARENT)
           setTextColor(Color.parseColor("#DDDAD6"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
           gravity = Gravity.CENTER
           setPadding(0, dp(16), 0, 0)
         })
       }
-      // Transparent until a page paints, so the label shows through instead of a blank white or black page
-      webView.setBackgroundColor(Color.TRANSPARENT)
-
       webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
           return false
+        }
+
+        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
+          if (request?.isForMainFrame == true) waitingLabel.visibility = View.GONE
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
@@ -287,11 +291,11 @@ class AbsCfZeroTrust : Plugin() {
         LinearLayout.LayoutParams.WRAP_CONTENT
       ))
       val body = FrameLayout(activity)
-      body.addView(waitingLabel, FrameLayout.LayoutParams(
+      body.addView(webView, FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.MATCH_PARENT
       ))
-      body.addView(webView, FrameLayout.LayoutParams(
+      body.addView(waitingLabel, FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.MATCH_PARENT
       ))
