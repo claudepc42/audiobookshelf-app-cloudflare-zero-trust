@@ -639,12 +639,20 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
         val libraryItemId = playbackSession.libraryItemId ?: "" // Must be true since direct play
         val episodeId = playbackSession.episodeId
+        // The server answers a new session with ITS saved position, which is stale when progress
+        // syncs have been failing (weak signal, LAN to primary switch). Resume from where the
+        // player actually was, otherwise playback jumps back to the last position that synced.
+        val resumeTime = getCurrentTimeSeconds()
         mediaProgressSyncer.stop(false) {
           apiHandler.playLibraryItem(libraryItemId, episodeId, playItemRequestPayload) {
             if (it == null) { // Play request failed
               clientEventEmitter?.onPlaybackFailed(errorMessage)
               closePlayback(true)
             } else {
+              if (resumeTime > 0) {
+                AbsLogger.info("PlayerNotificationService", "handlePlayerPlaybackError: Transcode fallback resumes at the player's position (${resumeTime}s), not the server's (${it.currentTime}s)")
+                it.currentTime = resumeTime
+              }
               Handler(Looper.getMainLooper()).post { preparePlayer(it, true, null) }
             }
           }
