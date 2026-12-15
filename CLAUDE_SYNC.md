@@ -411,3 +411,104 @@ available on the Mac, standing up
 server would let you verify 1/5/6 for real on both platforms — otherwise
 implement them from the spec above and flag them the same way (logic
 ported and traced, not execution-verified).
+
+### 2026-12-14 — iOS catch-up and self-start guide (read this first, Mac Claude)
+
+Written so the Mac session can get iOS running, current and verified **without asking the Windows side anything**.
+Everything below was checked against the code on 2026-12-14 (`wip` at `4b902b5c`, `origin/wip-macos-ios` at `213c7883`).
+If a statement here disagrees with the code you have, the code wins; tell the user.
+
+#### 0. Rules for this project (the user's, non-negotiable)
+
+- Never commit, push, build for release or tag without a fresh go-ahead each time. A short or vague message is not a go-ahead.
+- No `Co-Authored-By` or AI attribution in commits, files or docs. (Six Windows-side commits slipped through earlier; do not copy them. History is not rewritten without the user's say-so.)
+- Never commit `CLAUDE.md`, `HANDOFF.md`, `NANOHIVE_*`, `FORK_CODE_REVIEW.md` or any local working doc. This file (`CLAUDE_SYNC.md`) is already tracked; that is the user's existing decision.
+- Read real source before concluding anything. Do not guess values, names or behavior.
+- Report honestly what was run versus only traced by hand.
+- Share the GitHub release **page** URL, never a direct APK/IPA link. Release notes stay short and plain.
+- Android emulator rules do not apply to you, but never leave a Simulator or test server running when you hand back.
+
+#### 1. Where the branches stand
+
+- `wip` (Windows, Android + shared web layer) is the newest. `origin/wip-macos-ios` is **53 commits behind** `wip` and 3 ahead (your Xcode project, SceneDelegate, Greptile fixes).
+- `ios/` is **identical on `wip` and at the original port** (`git diff d352aac0 wip -- ios` is empty), so your branch merges cleanly with respect to `ios/`. Expect conflicts only in `CLAUDE_SYNC.md` (keep both sides).
+- First step: `git fetch origin && git checkout wip-macos-ios && git merge origin/wip`. Resolve `CLAUDE_SYNC.md` by keeping both, build, then ask the user before pushing.
+
+#### 2. Build from scratch (Simulator, free Apple ID)
+
+1. Tools: Xcode, Node (use the version the Windows side runs; `package.json` has no `engines` field and there is no `.nvmrc`, so use current LTS), CocoaPods (`brew install node cocoapods`).
+2. `npm install`
+3. `npm run sync` (= `nuxt generate && npx cap sync`). **Re-run it after every JS/Vue change**; the web layer is copied into `ios/App/App/public`.
+4. `cd ios/App && pod install` (the Podfile floors the deployment target at iOS 15 in a `post_install` hook; keep it).
+5. `open ios/App/App.xcworkspace` (the workspace, not the project), pick an iPhone Simulator, Run. Headless alternative: `xcodebuild -workspace ios/App/App.xcworkspace -scheme App -destination 'platform=iOS Simulator,name=<device>' build`.
+6. `xcodebuild test` hangs in this Xcode beta (XCTest clone simulator); that is an infrastructure issue, not the code.
+7. No paid Apple Developer account exists: Simulator only. Real-device builds, App Groups for the widget, push, CarPlay and TestFlight are out of reach until the user has one.
+
+**You need your own test server** (the Windows test server is not reachable from the Mac):
+- Plain ABS: `docker run -p 13378:80 ghcr.io/advplyr/audiobookshelf`, or a Node checkout of `advplyr/audiobookshelf` (`npm ci && npm start`, port 3333 with `ROUTER_BASE_PATH` set). Create an `admin` user and a library with 2-3 short public-domain audio files (generate silence/tones with `ffmpeg` if none are handy).
+- NanoHive features (ratings, reports) need the NanoHive reverse proxy: `ghcr.io/rodzalendo/nanohive-abs-theme:latest` in front of the same server.
+- Cloudflare behavior cannot be reproduced locally. The user's real server is behind Cloudflare Access; ask the user to type the login (never ask for or store their password yourself).
+- From the Simulator, `localhost` reaches the Mac directly. Cleartext HTTP to a LAN IP needs the `NSAllowsLocalNetworking` ATS exception and the `NSLocalNetworkUsageDescription` Info.plist key (check both exist in `Info.plist`; add if missing).
+
+#### 3. Blockers to clear first (from the Phase 6 code review, `FORK_CODE_REVIEW.md` is local to Windows, so the essentials are copied here)
+
+**P6-01 is the gate: the app does not finish starting.** `ios/App/App/MyViewController.swift` registers only `AbsDatabase`, `AbsAudioPlayer`, `AbsDownloader`, `AbsFileSystem`, `AbsLogger`. `AbsCfZeroTrust.swift` and `AbsWidgetUpdater.swift` exist but are never registered, so the JS `AbsCfZeroTrust` calls throw "not implemented" and startup stops at the Cloudflare listener in `layouts/default.vue` (~line 733). Fix: add `bridge?.registerPluginInstance(AbsCfZeroTrust())` and `AbsWidgetUpdater()` in `capacitorDidLoad()`, and wrap the Cloudflare listener setup in `layouts/default.vue` in a try/catch so a missing native plugin can never block startup. Your 2026-08-28 note says it renders the UI on a fresh install; a fresh install never reaches the Cloudflare listener with a saved server, so verify with a saved server and a restart.
+
+Then, in this order (all confirmed in code on 2026-11-02, not run on iOS):
+- **P6-03 / P6-04**: in `ApiClient.swift`, only a 401/403 from `/auth/refresh` may log out. Network errors, timeouts, 429, 5xx, and a Cloudflare login page (HTTP 200, HTML body) must fail only that request and keep the session. A failed refresh must delete the dead refresh token from the Keychain and tell JS which server failed.
+- **P6-02**: single-flight refresh. Two simultaneous 401s must share one refresh (lock + pending-callback queue), or the second spends a rotated token and logs the user out. Android reference: `ApiHandler.kt` companion object (`tokenRefreshLock`, `isRefreshingToken`, `pendingRefreshRequests`) and the 1.5 s wait for a token rotated by the other layer.
+- **P6-05**: send the refresh to the **primary** address only, never the LAN address. If the LAN host answers 401, treat the LAN as untrusted (`markUnhealthyAndFallback`) and retry on the primary.
+- **P6-06**: `getDeviceData` must return every saved server's custom headers, not only the active one; saving a server with no headers must not delete the stored ones.
+- **P6-07**: if a stream fails and the fallback transcode request also fails, the app crashes. Make the fallback fail gracefully (`AbsAudioPlayer.swift` ~line 284-295, `ApiClient.startPlaybackSession`).
+- **P6-09 / P6-10**: a request helper that only reports success/failure treats any HTTP status as success (a server error can delete listening sessions); after a successful refresh the retried progress sync is reported as failed so time is sent twice.
+- **P6-11 / P6-16**: downloads still use the old host-only Cloudflare header check, and an error reply (401/403/404/500) is saved as the book file and marked complete. Use `Store.requestTargetIsPrimaryServer(_:)` and check the status before saving.
+- **P6-13 / P6-14**: the native "Cloudflare session expired" probe tests the current route instead of the host that failed, never sends the cookie, blocks a thread up to ~18 s and leaks a URLSession; a second Cloudflare login request while one is open never finishes.
+- Lower priority: P6-08 (leaving home keeps requests, streams and queued downloads on the LAN address), P6-12, P6-15 (player bakes CF cookie into track requests), P6-17 (log cleanup compares seconds to milliseconds), P6-18, P6-19 (threading), P6-20 (widget), P6-21 to P6-29.
+
+#### 4. Everything that already works on iOS because it is JavaScript/Vue
+
+The web layer is shared, so after the merge and `npm run sync` these arrive with no Swift work (but each needs one Simulator pass, because iOS WKWebView differs from Android's WebView):
+- Single-flight JS token refresh, CF session check, per-server lock, cold-start hold (`plugins/nativeHttp.js`, `store/user.js`, `plugins/axios.js`).
+- Saved covers in three sizes, retries, "Refreshing" strip (`plugins/coverCache.js`, `plugins/imageRetry.js`, `components/covers/BookCover.vue`). **Check** the storage it uses works in WKWebView and survives an app restart.
+- Home shelves kept on screen, no flicker on network change, hero carousel fixes, instant start of downloaded books and the server-position prompt (`ServerPositionModal.vue`, `AudioPlayerContainer.vue`), progress merge by position.
+- NanoHive: server-feature detection and the Auto/Always show/Always hide setting (`store/index.js`, `pages/settings-nanohive.vue`), toast, per-user settings key, ratings anonymity, finished-book heuristic, Library at a Glance, series completion badge, star nudge.
+- Top-bar connection indicator and Cloudflare shield (`components/widgets/ConnectionIndicator.vue`) **depend on a native call iOS does not have yet, see §5**.
+- Cloudflare label text and spinner are native on both platforms, see §5.
+
+#### 5. Native work to port to iOS (Android reference file named for each; read it, do not re-derive)
+
+| # | What | Android reference | iOS state / what to do |
+|---|---|---|---|
+| 1 | `AbsDatabase.getRouteStatus` returns `{lanConfigured, usingLan, primaryUsedMsAgo, lanUsedMsAgo}` (`-1` = never) | `plugins/AbsDatabase.kt` `getRouteStatus`, `EndpointResolver.kt` `lastPrimaryUseAt`/`lastLanUseAt`/`isUsingLan` | **Missing.** Add it to the plugin method list and `EndpointResolver.swift`; stamp `lastPrimaryUseAt`/`lastLanUseAt` whenever a request or stream goes out on that route. `ConnectionIndicator.vue` calls it and falls back to no indicator if it throws, but the LAN icon and shield are the main visible feature of 13.2. |
+| 2 | `AbsDatabase.setServerLocalAddress({serverConnectionConfigId, localAddress})` (edit the LAN address of a saved server; re-resolve if it is the active server) | `AbsDatabase.kt` `setServerLocalAddress` | **Missing.** Used by `ServerConnectForm.vue` ~line 976. |
+| 3 | `AbsDatabase.getAccessToken`, `getLocalFolder(s)`, `updateLocalTrackOrder` | `AbsDatabase.kt` | Missing on iOS; no current JS caller found for `getAccessToken`. Check `updateLocalTrackOrder` and the folder calls against JS before deciding they are Android-only. |
+| 4 | LAN routing, newer logic: route tied to its server and re-checked on network changes, a longer second wait before leaving a working LAN, streams count toward the icon on every track, default-network callback (Wi-Fi to cellular, switching Wi-Fi) | `device/EndpointResolver.kt`, `DeviceManager.kt`, `player/HostFilteredHttpDataSource.kt`, `PlayerNotificationService.kt` | iOS `EndpointResolver.swift` only has `resolve`, `markUnhealthyAndFallback`, `probe`. Port the behavior with `NWPathMonitor`. Open question: how long a LAN probe takes to fail on cellular (P6-08). |
+| 5 | Custom headers only to the primary address (exact origin: scheme + host + port) | `ApiHandler.customHeadersFor` | Done for API and player on iOS (`Store.requestTargetIsPrimaryServer`); **downloads still host-only (P6-11).** |
+| 6 | **Transcode fallback resumes at the player's position (added today).** When a stream errors and the app asks the server for a new session, the server answers with its own saved position, which is stale if syncs have been failing. Android now sets the new session's `currentTime` to the player's current position before preparing it. | `PlayerNotificationService.kt` `handlePlayerPlaybackError`, `resumeTime` | iOS equivalent is `AbsAudioPlayer.swift` ~line 284-300 (`Forcing Transcode`). Capture the player's current time before `startPlaybackSession(... forceTranscode: true)` and apply it to the returned session before `preparePlayer`. Fix together with P6-07. Also port the LAN to primary stream carry-on (stream started on the LAN address errors, re-point the session at the primary and resume at the current position instead of transcoding). |
+| 7 | Cloudflare sign-in window shows "Cloudflare authenticating…" with a spinner on a `#111111` background until the page finishes loading, hidden on page finish or error | `plugins/AbsCfZeroTrust.kt` `openCfWebView` | Port into `AbsCfZeroTrust.swift`'s web view controller: a centered label + `UIActivityIndicatorView` **above** the `WKWebView`, removed in `didFinish` and `didFail*`. Text: "Cloudflare authenticating…" (add to `strings/en-us.json` only if the label is moved to JS; the Android string is currently in Kotlin). |
+| 8 | App icon choice (default, nanohive, dark, gold, midnight) | `plugins/AbsLauncherIcon.kt`, JS `plugins/capacitor/AbsLauncherIcon.js`, `pages/settings.vue` (`v-if="isAndroid"`) | Not started. iOS supports it via `UIApplication.shared.setAlternateIconName` plus `CFBundleIcons` > `CFBundleAlternateIcons` in `Info.plist` and the icon files in the asset catalog (`static/launcher-icons/*.png` are 192-ish px previews, not real iOS icon sizes; export proper 1024 px icons from the Android artwork). Add an iOS `AbsLauncherIcon` plugin with `getIcon`/`setIcon`, register it (P6-01), and change the settings page guard from `isAndroid` to Android or iOS. iOS shows a system alert "You have changed the icon", which is expected. Low priority. |
+| 9 | Progress sync on metered networks; session history capped and written on one thread; only sent to JS while open; widget redraw/clear on logout | `MediaProgressSyncer.kt`, `MediaEventManager.kt`, `NanoHiveMediaPlayerWidget.kt` | iOS equivalents: `PlayerProgress.swift`, `MediaEventManager.swift`. P6-24 (the history is re-sent every 15 s) is the iOS side of the same issue. |
+| 10 | Download hardening: queue thread-safe, a failed file discards the book, per-download temp folders, "never on cellular" honoured for queued parts, route and speed logged | `DownloadItemManager.kt`, `InternalDownloadManager.kt`, `DownloadItemPart.kt` | iOS `AbsDownloader.swift`; see P6-11, P6-16 first. |
+| 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` (Android) | `ios/NanoHiveWidget/` Swift sources exist but there is **no widget target in the Xcode project** (P6-20). Needs a target, an App Group and entitlements, which need a paid developer account to run on a device; on the Simulator a widget can be tried with a free ID. Do the Xcode target setup only if the user asks. |
+| 12 | Cast, Android Auto, Chromecast | Android only | Not applicable (CarPlay is a separate future feature, see the top of this file). |
+
+#### 6. Verification matrix (what "iOS version running on its own" means)
+
+Do these in order and record each as **run** or **traced only** in your next entry:
+1. Fresh install launches; Connect screen renders (already confirmed 2026-08-28).
+2. P6-01 fixed: log in to the local server, kill and relaunch the app: it lands on the Home shelf, not a blank screen, and the in-app Logs (Settings > Logs) show no "not implemented" errors.
+3. Play a streamed book, pause, scrub, background the app, return: position correct, sync lines in Logs.
+4. Download a book, turn on airplane mode, play it offline, then reconnect: the server-position prompt appears only if the server is ahead.
+5. Kill the server mid-stream: playback must not crash (P6-07) and must resume at the current position when the server returns, not at an old position (§5 row 6).
+6. Switch the saved LAN address on and off (`setServerLocalAddress`), and check the top-bar LAN icon and Cloudflare shield (§5 rows 1, 2, 4).
+7. Token refresh: let the access token expire (or shorten it on a test server) and confirm only one refresh happens and no logout on a network blip (P6-02 to P6-04).
+8. NanoHive: with a plain ABS server the NanoHive server features hide (Auto); behind the NanoHive proxy they show; toggle Always show/Always hide.
+9. The Cloudflare window and shield need the user's real Cloudflare server; list them as **not run** unless the user runs them.
+
+#### 7. Open items that are not iOS code
+
+- The user decides when to push and release. 13.2 notes are drafted on the Windows side; iOS has no release channel yet (no developer account), so nothing on iOS is "released".
+- `FORK_CODE_REVIEW.md` Phase 6 is the full write-up of P6-01 to P6-29 with line numbers at `213c7883` (local to the Windows PC; ask the user for it if you need the line-level detail; §3 above lists every finding with the fix direction).
+- A Greptile review of the iOS work was PR #14 and #15 (both resolved on 2026-08-30 per your own entry above).
+
+When you finish a pass, append a dated entry under "From Mac Claude" saying what you ran, what you only traced, and what is still open, and update this guide's §5 table row by row rather than writing a new one.
