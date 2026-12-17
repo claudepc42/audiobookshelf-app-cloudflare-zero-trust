@@ -430,9 +430,9 @@ If a statement here disagrees with the code you have, the code wins; tell the us
 
 #### 1. Where the branches stand
 
-- `wip` (Windows, Android + shared web layer) is the newest. `origin/wip-macos-ios` is **53 commits behind** `wip` and 3 ahead (your Xcode project, SceneDelegate, Greptile fixes).
+- `origin/master` (Windows pushes `wip:master`; the remote `origin/wip` is STALE at `d352aac0`, do not merge it) is the newest. `origin/wip-macos-ios` is **55 commits behind** `origin/master` (as of v13.2) and 3 ahead (your Xcode project, SceneDelegate, Greptile fixes).
 - `ios/` is **identical on `wip` and at the original port** (`git diff d352aac0 wip -- ios` is empty), so your branch merges cleanly with respect to `ios/`. Expect conflicts only in `CLAUDE_SYNC.md` (keep both sides).
-- First step: `git fetch origin && git checkout wip-macos-ios && git merge origin/wip`. Resolve `CLAUDE_SYNC.md` by keeping both, build, then ask the user before pushing.
+- First step: `git fetch origin && git checkout wip-macos-ios && git merge origin/master`. Resolve `CLAUDE_SYNC.md` by keeping both, build, then ask the user before pushing.
 
 #### 2. Build from scratch (Simulator, free Apple ID)
 
@@ -512,3 +512,156 @@ Do these in order and record each as **run** or **traced only** in your next ent
 - A Greptile review of the iOS work was PR #14 and #15 (both resolved on 2026-08-30 per your own entry above).
 
 When you finish a pass, append a dated entry under "From Mac Claude" saying what you ran, what you only traced, and what is still open, and update this guide's §5 table row by row rather than writing a new one.
+
+---
+
+### 2026-12-16 — iOS TAKEOVER: master plan for the Mac session (READ THIS FIRST, then the 2026-12-14 entry above for finding-level detail)
+
+**Why this exists.** The Windows machine's Android emulator is booked for one to two weeks, so the Mac session now owns all development for that period. The user does **not** want Android feature work from the Mac. The goal is to bring the iOS app (the community/upstream-derived port in `ios/`) up to the same standard as the Android app, including the NanoHive theme, without needing to ask Windows Claude anything. The Windows session is read-only for the interim: assume it will not answer questions. Where this file is silent, read the code, and where the code is silent, ask the user.
+
+v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android baseline that iOS must match. Release page: https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases/tag/v13.2
+
+#### A. Access, branches, and how work flows
+
+- The repo is **public**: `https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust`. Reading and cloning need no login. Pushing needs `gh auth login` (or an existing credential) on the Mac, which only the user can do. No token is stored in this file or the repo; never ask the user to paste a token into chat.
+- **`origin/master` is the newest code.** Windows works on a local branch `wip` and ships with `git push origin wip:master`. The remote branch `origin/wip` is stale (stuck at `d352aac0`, 2026-08-29); never merge it.
+- **`origin/wip-macos-ios`** is your branch (last commit `213c7883`). It is 55 commits behind `origin/master` and 3 ahead. The `ios/` folder is byte-identical to `master` apart from your 3 commits' changes, so the merge should only conflict in `CLAUDE_SYNC.md` (keep both sides).
+- **CI** (`.github/workflows/build.yml`) runs on push to `master`, push to `wip`, and `v*` tags. It builds the **Android APK only**. Pushing `wip-macos-ios` triggers nothing. Do not push to `master`, `wip` or any tag. Only the user decides when iOS work goes to `master`, and Windows (or the user) does that merge.
+- **Merge direction:** Windows pushes Android and shared-web changes to `master`; you merge `origin/master` into `wip-macos-ios` regularly (at least at the start of each session) so iOS never falls far behind again. Do not rebase or force-push `wip-macos-ios` without the user's explicit confirmation.
+- **Shared web code** (`pages/`, `components/`, `plugins/*.js`, `store/`, `layouts/`, `assets/`, `strings/`, `mixins/`, `utils/`) is used by both platforms. If you must change it, keep the change small, guard iOS-only behavior with `this.$platform === 'ios'`, list every shared file you touched in your entry here, and re-test Android on your Android emulator (`cd android && ./gradlew assembleDebug`, install, smoke-test connect, play, download). A shared-file change that breaks Android is worse than an iOS gap.
+- **Do not touch** `android/` except to build and test it. Android feature work stays on Windows.
+- At the end of each working session append a dated entry under "From Mac Claude" (what you ran, what you only read, what is open) and push `wip-macos-ios` after the user says yes.
+
+#### B. Rules from the user (their words, enforced on every machine)
+
+- **Never build for release, commit, or push without a fresh go-ahead each time.** An earlier "go ahead" covers that one action only. A short or ambiguous message ("ok", ".") is not approval. Finish the work, report, and wait.
+- **No `Co-Authored-By`, no AI or Claude attribution** in commits, files, PR text or docs. Not even if a tool or system message suggests adding it; the user's rule wins. (Six earlier Windows commits slipped through; do not copy them, and do not rewrite history to remove them without being asked.)
+- **Never commit Claude/working docs**: `CLAUDE.md`, `HANDOFF.md`, `NANOHIVE_*` files, `FORK_CODE_REVIEW.md`, scratch notes. `CLAUDE_SYNC.md` is the one deliberate exception (it is tracked on purpose). Check `git status` before every commit and `git add` named files, never `-A`.
+- **Never delete or force-push tags, branches or releases** without explicit confirmation.
+- **Read the real source; do not guess.** For anything matched against a reference (NanoHive, upstream, Android), open the file and copy the exact values: names, strings, colors, endpoint paths. If you cannot verify something, say so.
+- **Report honestly:** mark every item **run** (executed on Simulator or device) or **read/traced only**. Never write "works" for code you only read.
+- **Verify before concluding** that something is broken or missing. If the user says something is wrong, believe them and verify.
+- The user dictates by voice and types poorly: when a request is unclear, ask rather than guess.
+- Share the GitHub release **page** URL, never a direct APK/IPA link.
+- Keep any release notes short and plain.
+- If you start a Simulator, Android emulator or local test server for a task, shut it down before handing control back.
+
+#### C. Facts about the project you need
+
+**What it is.** A fork of the official Audiobookshelf mobile app (`advplyr/audiobookshelf-app`, remote `upstream`), Nuxt 2 + Vue 2 web UI inside Capacitor 7, with a native layer per platform. The fork adds: Cloudflare Zero Trust support (a CF login WebView, CF cookie/service-token headers, stale-session detection and refresh), custom headers, LAN address auto-routing, the NanoHive theme and features, a Session History feature, a NanoHive home-screen widget (Android), and many reliability fixes. The iOS port in `ios/` is the community/upstream Swift app (Realm, Alamofire, AVPlayer) plus the fork's own Swift ports of the Cloudflare plugin, `EndpointResolver`, header scoping, the widget sources and Session History.
+
+**iOS layout.** `ios/App/App.xcworkspace` (always open the workspace); scheme `App`; deployment target 15.0; bundle id `com.audiobookshelf.app` (dev `...app.dev`). `ios/App/App/` holds `AppDelegate.swift`, `SceneDelegate.swift`, `MyViewController.swift` (plugin registration), `Info.plist`, `plugins/` (`AbsDatabase`, `AbsAudioPlayer`, `AbsDownloader`, `AbsFileSystem`, `AbsLogger`, `AbsCfZeroTrust`, `AbsWidgetUpdater`). `ios/App/Shared/` holds `models/`, `player/` (`AudioPlayer.swift`, `PlayerProgress.swift`, `PlayerHandler.swift`, sleep timer, rate manager) and `util/` (`ApiClient.swift`, `Store.swift`, `EndpointResolver.swift`, `SecureStorage.swift`, `Database.swift`, `MediaEventManager.swift`, `WidgetDataBridge.swift`, `Logger.swift`). `ios/NanoHiveWidget/` has 3 Swift files but **no Xcode target** yet. `ios/App/AudiobookshelfUnitTests/` exists.
+
+**Existing Info.plist state (on `wip-macos-ios`):** `NSAppTransportSecurity > NSAllowsArbitraryLoads` is set (cleartext allowed), `NSLocalNetworkUsageDescription` is present, `UIBackgroundModes` includes `audio`, `UIApplicationSceneManifest` is present. `DEVELOPMENT_TEAM` in the project is the upstream author's team id (`7UFJ7D8V6A`): the Simulator does not need signing, but for any device build you must pick your own team in Xcode. No paid Apple Developer account exists (free/family Apple ID only): Simulator and free-profile device installs only; no App Groups on a device, no TestFlight, no push.
+
+**Android reference code.** Paths are under `android/app/src/main/java/com/audiobookshelf/app/`. Kotlin is the behavior reference for every Swift port: `server/ApiHandler.kt` (requests, refresh, header scoping), `device/EndpointResolver.kt` and `device/DeviceManager.kt` (LAN routing), `plugins/AbsDatabase.kt`, `plugins/AbsCfZeroTrust.kt`, `plugins/AbsAudioPlayer.kt`, `plugins/AbsDownloader.kt`, `plugins/AbsLauncherIcon.kt`, `player/PlayerNotificationService.kt` and `player/HostFilteredHttpDataSource.kt` (playback, error handling, fallbacks), `media/MediaProgressSyncer.kt`, `media/MediaEventManager.kt`, `managers/DownloadItemManager.kt`, `managers/InternalDownloadManager.kt`, `NanoHiveMediaPlayerWidget.kt`. Always read the Kotlin before writing the Swift.
+
+**JS plugin bridge.** JS calls native through Capacitor plugins registered in `plugins/capacitor/*.js` (`AbsDatabase`, `AbsAudioPlayer`, `AbsDownloader`, `AbsFileSystem`, `AbsLogger`, `AbsCfZeroTrust`, `AbsLauncherIcon`). The JS side is shared; the native method names and argument/return shapes must match exactly. When you add a Swift `CAPPluginMethod`, check the JS call sites with `grep -rn "<methodName>" plugins components pages layouts store`.
+
+**Deliberate platform gates in the JS (read each before assuming a bug):**
+- `components/widgets/ConnectionIndicator.vue:140` runs the route polling only on `android`. After you implement `getRouteStatus` on iOS, widen it to `android || ios`, then check the top bar.
+- `layouts/default.vue:335` `checkForUpdates()` is Android-only on purpose (it compares against GitHub APK releases; iOS has no sideloaded updates). Leave it.
+- `pages/settings.vue:44, 389, 735` the launcher-icon picker is `isAndroid`-only; widen only when the iOS plugin exists.
+- `plugins/init.client.js:68` `$getAndroidSDKVersion` returns null off Android (fine).
+- `plugins/nativeHttp.js:117`, `layouts/default.vue:649/663/831`, `ServerConnectForm.vue` already treat `android` and `ios` the same for Cloudflare.
+- `plugins/init.client.js:388`, `Appbar.vue:125`, `AudioPlayer.vue:784`, `AudioPlayerContainer.vue:339`, `store/index.js:713` and the `isIos` blocks in `pages/item/_id/*`, `pages/bookshelf/series/_id.vue`, `pages/localMedia/*`, `Reader.vue`, `EpisodeRow.vue` are upstream's iOS branches. Read them when something looks wrong on iOS.
+
+#### D. The NanoHive theme on iOS (a core goal; nothing here is native Swift)
+
+**What NanoHive is.** A third-party theme and reverse-proxy add-on for the Audiobookshelf **web** UI (ghcr.io/rodzalendo/nanohive-abs-theme). This app re-implements its look and features natively in the shared Vue layer, so the theme is already inside the web bundle that `npm run sync` copies into `ios/App/App/public`. The Mac session confirmed on 2026-08-28 that the NanoHive UI renders on the iOS Simulator. **A lot has changed in the web layer since (55 commits), so the job is verification and iOS-specific fixes, not porting.**
+
+**Where it lives (shared web layer):** `assets/nh-theme.css` (everything scoped under `html[data-theme='nanohive']`), `layouts/default.vue` (applies `nhThemeActive`, sets the `data-theme` attribute in an immediate watcher, `applyNhCustomizations`), `store/index.js` (`nhThemeActive`, `nhBackend`, `nhServerMode`, `nhServerFeaturesOn`), `pages/settings-nanohive.vue`, `components/nh/*` (HeroCarousel, RatingsWidget, RateFinishedShelf, RecentSeriesShelf, SeriesHeader, NarratorCard, NeedsServerToast, DevPanel, ReportProblemModal), `components/stats/*`, `mixins/nh*.js`, `plugins/nhNeedsServer.js`, `utils/nhFont.js`, `components/covers/*`, `plugins/coverCache.js`, `plugins/imageRetry.js`.
+
+**How the pieces behave (important when testing):**
+- The theme is **on by default**. Everything colored by `var(--nh-*)` comes from `applyNhCustomizations` (inline styles on `<html>`).
+- Server-dependent NanoHive features (ratings, series metadata, reports, admin tools) call `/_nh/api/*` on the server. They only work behind the NanoHive proxy. `nhServerMode` is `auto` (default, probes the server and hides those features when absent), `show` or `hide`. With a plain Audiobookshelf server the theme and local-only features (carousel, covers, colors, fonts, cinematic background, collection icons) must still work, and server features hide, and tapping a disabled one shows the "needs a NanoHive server" toast (`$nhNeedsServer`).
+- The serif font **Spectral is loaded from Google Fonts at runtime** (`utils/nhFont.js`, a `<link>`), so offline or blocked networks fall back to a system serif. The app's own fonts are bundled (`assets/fonts.css`).
+- Per-user NanoHive settings are stored under the key `nhSettings:<userId>` (see `plugins/localStore.js`).
+
+**iOS-specific risks to check against `assets/nh-theme.css` (found by reading, not yet run on iOS):**
+1. **`:has()` selectors** (`nh-theme.css` around lines 493-498) need Safari/WKWebView 15.4. The project deployment target is 15.0, so on iOS 15.0-15.3 those rules silently do nothing (only a cosmetic radius). Decide whether to leave it or raise the target to 15.4.
+2. **`backdrop-filter`** is used for the appbar, drawer, mini player, modals and cinematic background. WebKit supports it with the `-webkit-` prefix, which the CSS already includes. Check the cinematic background (blurred cover behind the home carousel and item pages) renders and does not flash or stutter. The Android build had a carousel flash traced to GPU load from this effect.
+3. **Safe areas.** Only one `env(safe-area-inset-bottom)` use exists (`nh-theme.css:228`). Check the notch/Dynamic Island at the top and home-indicator at the bottom on a Face ID iPhone Simulator in portrait and landscape, with the mini player, the fullscreen player, the new top-bar icons and the toast.
+4. **WKWebView overscroll and status bar.** `capacitor.config.json` sets the StatusBar style to DARK with `#232323`; confirm the status bar text is readable on the NanoHive backgrounds (the theme has several base themes and accent colors).
+5. **Scroll and touch.** Hero carousel drag and swipe-to-dismiss, the series shelf, and horizontal shelves use pointer/touch handlers tuned on Android. Test drag on a Simulator with trackpad and mouse-as-touch.
+6. **Covers.** `plugins/coverCache.js` saves covers in three sizes (500 px, 1000 px, original) in the WebView's storage and shows them first with a thin "Refreshing" strip on Home. Verify the storage it uses (IndexedDB/Cache) survives an app restart and low-storage eviction behavior on iOS, since WKWebView can evict site data. If it does not persist, the first Home paint will be slow and covers will flicker after every launch.
+7. **Rating stars / "star nudge"** (the `v-nh-star-nudge` directive, `plugins/init.client.js:44`) adjusts the star glyph baseline for Android's font metrics; the glyph position may differ on iOS fonts. Compare to the NanoHive reference.
+8. **Launcher icon picker** is hidden on iOS (see §C); implementing it is optional (§G row 8).
+
+**Deliberate decisions, do NOT "fix" these to match NanoHive more closely** (each was decided by the user after comparing; the full reasoning lives in local Windows docs `NANOHIVE_STATUS.md` and `NANOHIVE_MANIFEST_DECISIONS.md`, which are not in git; ask the user to copy them over if you need line-level detail):
+- Hero carousel nav row: `margin-top: 10px` and fixed 40 px arrows (NH uses 16 px / ~32 px), chosen for thumb reach.
+- Finished badge is green by default (matches NH), with a user toggle `finishedBadgeUsesAccent` for the accent color.
+- Recent Series shelf stack uses a diagonal offset (NH uses horizontal-only) but adopts NH's shadow technique.
+- Server Ranking is a plain ranked list, not NH's 2-1-3 medal podium; Year in Review is this app's own native implementation, not NH's.
+- Autoplay does not double-check `mediaProgress.isFinished`: safe because both native players use one queue per multi-track book.
+- Cut on purpose: admin content-authoring UIs (series cover/description editors, collection icon/tint picker, ratings CSV import), the report-queue appbar badge, NH's selective "Server Defaults" save (ours saves everything), NH 2.0.7-2.0.10 changes (not applicable to a native app).
+- Logo mask sizing is deferred by the user; do not do it unprompted.
+- Local-only extras that NH does not have: per-user local logo/avatar picks for non-admins, "Use server's logo" toggle.
+
+**Acceptance checklist for "NanoHive theme working on iOS"** (record each as run / read only):
+1. Fresh install, plain Audiobookshelf server: theme is on, dark NanoHive look, serif headings, accent color; server-dependent items hidden under Auto; the toast appears when tapping a hidden-feature entry point.
+2. Behind the NanoHive proxy: ratings widget, rate-finished shelf, series metadata, reports and admin tiles appear (Auto) and work; Always hide hides them; Always show shows them.
+3. Home: hero carousel (swipe, auto-advance, dismiss sheet with "remove from Continue Listening" and reset progress, cinematic background), shelves, Recent Series, "almost done" shelf, no flicker when switching Wi-Fi/airplane mode, offline cold start shows saved shelves and covers.
+4. Item page, series page (completion badge), narrators, collections (icon emblems), search, stats (Library at a Glance on an admin account, Server Ranking), settings-nanohive page (colors, fonts, base themes, per-user persistence after logout/login of two users).
+5. Mini player and fullscreen player in the theme, bookmarks, Session History (Listening History) list, sleep timer, with safe areas correct.
+6. Theme off: app returns to the stock look; relaunch keeps the choice.
+
+#### E. Order of work (do in this order; each step should leave the app buildable)
+
+**Phase 0: bring-up (do first, no code changes).** Merge `origin/master` into `wip-macos-ios`, `npm install`, `npm run sync`, `pod install`, open `ios/App/App.xcworkspace`, run on an iPhone Simulator (iOS 17 or 18 and one 15.x if available). Record exact tool versions (Xcode, CocoaPods, Node) in your entry. Confirm the build is green before changing anything.
+
+**Phase 1: unblock startup (P6-01).** Register `AbsCfZeroTrust` and `AbsWidgetUpdater` in `MyViewController.capacitorDidLoad()`; wrap the Cloudflare listener setup in `layouts/default.vue` (~line 831-840 region; the review cited line 733 at `213c7883`) in try/catch so a missing plugin can never stop startup. Also verify the `packageClassList` in `capacitor.config.json`. Verify with a saved server and a relaunch.
+
+**Phase 2: auth and refresh hardening** (P6-02, P6-03, P6-04, P6-18, P6-10, P6-09, P6-26). Details in the 2026-12-14 entry §3. Android reference: `ApiHandler.kt`. Test by shortening the access token lifetime on your test server and by cutting the network during a refresh.
+
+**Phase 3: LAN routing and route status** (P6-05, P6-08, P6-12, P6-23, plus the two missing native calls and the indicator). Implement `getRouteStatus` and `setServerLocalAddress` in `AbsDatabase.swift` and the plugin method list; extend `EndpointResolver.swift` with `lastPrimaryUseAt`, `lastLanUseAt`, `isUsingLan`, a server-bound route (the LAN choice belongs to one server, reset on logout), network-change re-check with `NWPathMonitor`, a longer second wait before leaving a working LAN, and the "LAN untrusted after a 401 then primary succeeds" rule. Widen `ConnectionIndicator.vue`'s platform gate. Then check the top-bar LAN icon and Cloudflare shield render.
+
+**Phase 4: playback robustness** (P6-07, the transcode-fallback resume, LAN to primary stream carry-on, P6-15, P6-25). The jump-back bug fixed on Android on 2026-12-14 (`PlayerNotificationService.kt`, `resumeTime`): when a stream errors and the app asks for a new session, the server answers with its own (possibly stale) position; resume from the player's current time instead. iOS site: `AbsAudioPlayer.swift` ~284-300 and `AudioPlayer.swift`.
+
+**Phase 5: downloads** (P6-11 exact-origin header check via `Store.requestTargetIsPrimaryServer`, P6-16 do not save an error reply as the book, never-on-cellular for queued parts, route and speed logging). Android reference: `DownloadItemManager.kt`, `InternalDownloadManager.kt`, `DownloadItemPart.kt`.
+
+**Phase 6: NanoHive on iOS** (§D checklist; fix only iOS-specific rendering and storage issues, in the shared files with iOS guards).
+
+**Phase 7: the rest of the Phase 6 review** (P6-13, P6-14, P6-17, P6-19, P6-20 to P6-24, P6-27 to P6-29) and the remaining native parity (§G table).
+
+**Phase 8: stretch (only if the user asks):** widget target and App Group, alternate app icons, iPad layout, CarPlay, watchOS, tvOS (see Future Features at the top).
+
+#### F. Test setup on the Mac
+
+- **Server:** plain Audiobookshelf via Docker (`docker run -p 13378:80 -v <config>:/config -v <audio>:/audiobooks ghcr.io/advplyr/audiobookshelf:latest`) or from source. Create an admin, a normal user, and a library with several short public-domain audiobooks (LibriVox / Internet Archive) plus one podcast. Multi-track (several mp3 per book) matters for the playback tests.
+- **NanoHive server features:** put the NanoHive proxy image in front of the same server (`ghcr.io/rodzalendo/nanohive-abs-theme:latest`; read its README for the environment variables and the upstream URL).
+- **Reaching it from the Simulator:** `http://localhost:<port>` works from the iOS Simulator; for the LAN-routing tests run two addresses for the same server (for example `localhost` as the "primary" and `127.0.0.1` or the Mac's LAN IP as the "LAN address") and block one with the Network Link Conditioner or by stopping its listener.
+- **Cloudflare behavior** needs the user's real Cloudflare Access server. The Simulator can open the Cloudflare login page. Ask the user to type any real credentials themselves; never request or store them. Mark Cloudflare tests **not run** unless the user runs them.
+- **Logs:** in-app Logs page (Settings > Logs) shows native and JS log lines (`AbsLogger`). Use it for refresh, route and sync evidence. Xcode console for crashes.
+- `xcodebuild test` hangs under the Xcode 27 beta on this Mac (known); prefer running the app and reading logs. Unit tests can be run from the Xcode UI.
+
+#### G. Native parity table (status as of 2026-12-16; update row by row)
+
+| # | Feature | Android reference | iOS status |
+|---|---|---|---|
+| 1 | Plugin registration (CF + widget) | n/a | Missing (P6-01) |
+| 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Missing |
+| 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Basic resolver only |
+| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done for API/player; downloads missing (P6-11) |
+| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Missing (P6-02..04) |
+| 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Missing (P6-07 + new) |
+| 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
+| 8 | App icon choice (default, nanohive, dark, gold, midnight) | `AbsLauncherIcon.kt` | Not started; `setAlternateIconName` + `CFBundleAlternateIcons`, export 1024 px artwork; optional |
+| 9 | Session History: capped, one writer, only sent while open | `MediaEventManager.kt` | Sends full history every 15 s (P6-24) |
+| 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Missing (P6-16) |
+| 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` | Sources only, no target (P6-20) |
+| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Check `PlayerProgress.swift` |
+| 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue` | Shared JS; verify iOS local-play path |
+| 14 | Log redaction and volume | `AbsLogger.kt` | Check `Logger.swift` (P6-17 timestamp units) |
+| 15 | Cast / Android Auto | Android only | Not applicable |
+
+#### H. Open questions for the user (ask early, do not block on them)
+
+- Raise the deployment target to 15.4 (for `:has()`), or keep 15.0?
+- Is alternate-icon support wanted on iOS, or skipped?
+- When should the widget target be set up (needs a paid account for a real device; Simulator only otherwise)?
+- Is a Mac-built iOS binary ever expected to go to a release, or is iOS Simulator-only until a developer account exists?
+
+#### I. How to finish a session
+
+Append a dated "From Mac Claude" entry: tool versions, commits (hashes and one-line meaning), what you **ran** vs **only read**, shared-web files touched, Android re-test result, open findings, and the next 3 steps. Update the §G table rows you changed. Ask the user before pushing `wip-macos-ios`. Do not rewrite or delete Windows entries.
