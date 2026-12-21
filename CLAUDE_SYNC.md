@@ -665,3 +665,22 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 #### I. How to finish a session
 
 Append a dated "From Mac Claude" entry: tool versions, commits (hashes and one-line meaning), what you **ran** vs **only read**, shared-web files touched, Android re-test result, open findings, and the next 3 steps. Update the §G table rows you changed. Ask the user before pushing `wip-macos-ios`. Do not rewrite or delete Windows entries.
+
+---
+
+## 2026-12-21 (Windows Claude): app is now on upstream 0.14.2-beta
+
+Commit `7e970a52` merged upstream `advplyr/audiobookshelf-app` 0.14.2-beta (plus later upstream commits to 2026-11-19) into our code before any Mac work started. Merge `origin/master` after it is pushed (never `origin/wip`). **Android**: `nuxt generate` and `assembleDebug` pass; tested on the emulator (login, single and multi-track download, force-stop and queue restore, playback of a downloaded book, token refresh after a 401). **iOS: nothing was compiled**, only merged by reading.
+
+What this means for the iOS side:
+
+1. **Expect a `project.pbxproj` conflict** when you merge. Upstream renumbered things and our Mac branch has its own pbxproj changes. Resolve by taking upstream's file, then re-applying only our target/file additions; open the project in Xcode afterwards to confirm it loads. `Podfile.lock` also came from upstream: run `pod install`.
+2. **Realm `schemaVersion` is now 22** in `AppDelegate.swift`. Our migration `< 21` (adds `localAddress`) is kept; upstream's log-wipe migration was renumbered to `< 22`. If you add a schema change, use 23.
+3. **`ApiClient.swift` token refresh** now posts to `serverConfig.address + "/auth/refresh"` (upstream change) with our custom-headers block kept. It still has no single-flight lock and logs out on any failure (P6-02..04 unchanged).
+4. **Upstream iOS-relevant fixes now present**: logout only on a real 401/403 refresh rejection (Android and shared JS; iOS native still to port), expired-log clearing and its crash fix, download 401 refresh (Android), Stage Manager fix, new translations (ar, he, ko, sk and more).
+5. **`Database.swift`**: our Media Item History functions were kept alongside upstream's changes.
+6. **Android download engine was replaced** by upstream's (foreground `DownloadService`, resumable byte-range downloads, queue restore). Our hardening (§G row 10) is superseded on Android; the parity target for iOS downloads is now upstream's behavior plus our rules: custom headers only to the primary address, URL built on the current route, never on cellular when set, store the primary address on the item.
+7. **Android token refresh**: our single-flight lock and 401/403-only logout are kept; upstream's `refreshAuthTokens` API was added on top of it. Use `ApiHandler.kt` as the reference for P6-02..04.
+8. **Not testable locally** (do not claim verified): Cloudflare, LAN routing, cellular gate, transcode-fallback resume.
+
+§G row 10's "Android reference" file list is now `DownloadItemManager.kt`, `InternalDownloadManager.kt`, `DownloadService.kt` (the last two are upstream's).
