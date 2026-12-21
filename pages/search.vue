@@ -162,7 +162,7 @@ export default {
       const perLibraryResults = await Promise.all(
         libraries.map((lib) =>
           this.$nativeHttp
-            .get(`/api/libraries/${lib.id}/search?q=${value}&limit=5`)
+            .get(`/api/libraries/${lib.id}/search?q=${value}`)
             .then((res) => ({ lib, res }))
             .catch((error) => {
               console.error('Search error', error)

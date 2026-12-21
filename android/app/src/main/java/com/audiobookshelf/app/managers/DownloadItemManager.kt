@@ -1,116 +1,816 @@
 package com.audiobookshelf.app.managers
 
-import android.app.DownloadManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Uri
-import android.util.Log
+import android.os.StatFs
 import androidx.documentfile.provider.DocumentFile
-import com.anggrayudi.storage.callback.FileCallback
-import com.anggrayudi.storage.file.DocumentFileCompat
-import com.anggrayudi.storage.file.MimeType
-import com.anggrayudi.storage.file.getAbsolutePath
-import com.anggrayudi.storage.file.moveFileTo
-import com.anggrayudi.storage.media.FileDescription
-import com.audiobookshelf.app.MainActivity
+import com.anggrayudi.storage.file.fullName
 import com.audiobookshelf.app.data.DownloadUsingCellularSetting
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.device.EndpointResolver
 import com.audiobookshelf.app.device.FolderScanner
 import com.audiobookshelf.app.models.DownloadItem
 import com.audiobookshelf.app.models.DownloadItemPart
-import com.audiobookshelf.app.plugins.AbsCfZeroTrust
 import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.server.ApiHandler
 import com.fasterxml.jackson.core.json.JsonReadFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.getcapacitor.JSObject
 import java.io.File
-import java.io.FileOutputStream
-import java.util.*
+import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Manages download items and their parts. */
+/** Manages the process-owned queue for app-managed downloads. */
 class DownloadItemManager(
-        var downloadManager: DownloadManager,
-        private var folderScanner: FolderScanner,
-        var mainActivity: MainActivity,
+        private val folderScanner: FolderScanner,
+        private val context: Context,
         private var clientEventEmitter: DownloadEventEmitter
 ) {
-  val tag = "DownloadItemManager"
-  private val maxSimultaneousDownloads = 3
-  private var jacksonMapper =
+  private val tag = "DownloadItemManager"
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val activeCalls = ConcurrentHashMap<String, InternalDownloadManager.DownloadHandle>()
+  private val safFolderLocks = ConcurrentHashMap<String, Any>()
+  private val scanLocks = ConcurrentHashMap<String, Any>()
+  private val reservations = mutableMapOf<String, Long>()
+  private val lastPersistTime = mutableMapOf<String, Long>()
+  private val finalizingItems = mutableSetOf<String>()
+  private val refreshingServerIds = mutableSetOf<String>()
+  private val apiHandler = ApiHandler(context)
+  private var watcherRunning = false
+  private val jacksonMapper =
           jacksonObjectMapper()
                   .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
 
-  enum class DownloadCheckStatus {
-    InProgress,
-    Successful,
-    Failed
-  }
-
-  // These are touched from OkHttp callback threads (a server fetch finishing queues an item), the
-  // watcher coroutine, the file-move callbacks and the main thread. Copy-on-write lists make every
-  // iteration safe against the others changing the list (they used to throw
-  // ConcurrentModificationException), and picking which parts to start is done under queueLock so two
-  // threads can't pick the same part.
-  val downloadItemQueue: MutableList<DownloadItem> =
-          CopyOnWriteArrayList() // All pending and downloading items
-  val currentDownloadItemParts: MutableList<DownloadItemPart> =
-          CopyOnWriteArrayList() // Item parts currently being downloaded
-  private val queueLock = Any()
-
-  // Items whose completion is already being handled, so a second pass doesn't scan and announce it again
-  private val finishingItems: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-  // What was last sent to JS for each part, so unchanged parts aren't re-sent every 500 ms
-  private val lastEmitted = ConcurrentHashMap<String, String>()
-
-  // True while new parts are held back because "Never download on cellular" is set and the device
-  // is on a metered network
-  @Volatile private var networkBlocked = false
+  var downloadItemQueue: MutableList<DownloadItem> = mutableListOf()
+    private set
+  var currentDownloadItemParts: MutableList<DownloadItemPart> = mutableListOf()
+    private set
 
   interface DownloadEventEmitter {
     fun onDownloadItem(downloadItem: DownloadItem)
     fun onDownloadItemPartUpdate(downloadItemPart: DownloadItemPart)
     fun onDownloadItemComplete(jsobj: JSObject)
+    fun onQueueChanged(hasWork: Boolean)
   }
 
   interface InternalProgressCallback {
+    fun onSizeResolved(totalBytes: Long)
     fun onProgress(totalBytesWritten: Long, progress: Long)
     fun onComplete(failed: Boolean)
+    fun onAuthError()
   }
 
-  companion object {
-    private val watching = AtomicBoolean(false)
-    val isDownloading: Boolean get() = watching.get()
-
-    // Interrupted downloads are cleaned up once per process, the first time a manager is created
-    private val cleanedUpInterrupted = AtomicBoolean(false)
+  @Synchronized
+  fun setEventEmitter(eventEmitter: DownloadEventEmitter) {
+    clientEventEmitter = eventEmitter
+    downloadItemQueue.forEach(clientEventEmitter::onDownloadItem)
+    notifyQueueChanged()
   }
+
+  @Synchronized
+  fun restoreQueue() {
+    if (downloadItemQueue.isNotEmpty()) return
+    DeviceManager.dbManager.getDownloadItems().forEach { item ->
+      item.downloadItemParts.filter { it.moved }.forEach { part ->
+        if (!finalizedFileExists(part)) {
+          AbsLogger.error(tag, "Finalized file is missing; resetting ${part.filename}")
+          part.moved = false
+          part.completed = false
+          part.completedDestinationUri = null
+          part.downloadId = null
+          part.reusedExistingFile = false
+        }
+      }
+      if (item.isDownloadFinished) {
+        downloadItemQueue.add(item)
+        checkDownloadItemFinished(item)
+        return@forEach
+      }
+      var resetFailed = false
+      item.downloadItemParts.forEach { part ->
+        if (part.moved) return@forEach
+        if (!resetPartForFreshDownload(part)) resetFailed = true
+      }
+      if (resetFailed) {
+        item.terminalFailureAt = item.terminalFailureAt ?: System.currentTimeMillis()
+        item.stagingCleanupAt = null
+      }
+      if (item.terminalFailureAt != null) {
+        item.downloadItemParts.filter { !it.moved }.forEach { it.failed = true }
+      }
+      downloadItemQueue.add(item)
+      if (item.terminalFailureAt != null) IncompleteDownloadCleanup.schedule(context, item)
+      clientEventEmitter.onDownloadItem(item)
+    }
+    notifyQueueChanged()
+  }
+
+  @Synchronized
+  fun addDownloadItem(downloadItem: DownloadItem) {
+    val existingItem = downloadItemQueue.find { it.id == downloadItem.id }
+    if (existingItem != null) {
+      return
+    }
+    persist(downloadItem, force = true)
+    downloadItemQueue.add(downloadItem)
+    clientEventEmitter.onDownloadItem(downloadItem)
+    notifyQueueChanged()
+  }
+
+  @Synchronized
+  fun retryDownloadItem(downloadItemId: String): Boolean {
+    val item = downloadItemQueue.find { it.id == downloadItemId } ?: return false
+    if (item.downloadItemParts.any { it in currentDownloadItemParts }) return false
+    if (item.isDownloadFinished) return false
+    synchronized(IncompleteDownloadCleanup) {
+      var resetFailed = false
+      item.downloadItemParts.filter { !it.moved }.forEach { part ->
+        if (!resetPartForFreshDownload(part)) resetFailed = true
+      }
+      if (resetFailed) {
+        item.downloadItemParts.filter { !it.moved }.forEach { it.failed = true }
+        persist(item, force = true)
+        return false
+      }
+      item.terminalFailureAt = null
+      item.stagingCleanupAt = null
+      IncompleteDownloadCleanup.cancel(context, item.id)
+      persist(item, force = true)
+    }
+    clientEventEmitter.onDownloadItem(item)
+    notifyQueueChanged()
+    return true
+  }
+
+  @Synchronized
+  fun resumeWork() {
+    checkUpdateDownloadQueue()
+    notifyQueueChanged()
+  }
+
+  @Synchronized
+  fun cancelAll() {
+    activeCalls.values.forEach(InternalDownloadManager.DownloadHandle::cancel)
+    activeCalls.clear()
+    downloadItemQueue.forEach { item ->
+      item.downloadItemParts.forEach { part ->
+        File(part.destinationPath).delete()
+        if (part.moved && !part.reusedExistingFile && part.isInternalStorage) {
+          File(part.finalDestinationPath).delete()
+        } else if (part.moved && !part.reusedExistingFile) {
+          part.completedDestinationUri?.let { uri ->
+            try {
+              DocumentFile.fromSingleUri(context, Uri.parse(uri))?.delete()
+            } catch (e: Exception) {
+              AbsLogger.error(
+                      tag,
+                      "Could not delete cancelled SAF file ${part.filename}: ${e.message}"
+              )
+            }
+          }
+        }
+      }
+      IncompleteDownloadCleanup.cancel(context, item.id)
+      DeviceManager.dbManager.removeDownloadItem(item.id)
+    }
+    currentDownloadItemParts.clear()
+    reservations.clear()
+    downloadItemQueue.clear()
+    notifyQueueChanged()
+  }
+
+  @Synchronized
+  fun hasWork(): Boolean =
+          finalizingItems.isNotEmpty() ||
+                  downloadItemQueue.any { item ->
+                    item.downloadItemParts.any { part ->
+                      (!part.moved && !part.failed) || part.isMoving
+                    }
+                  }
+
+  @Synchronized
+  private fun checkUpdateDownloadQueue() {
+    downloadItemQueue.toList().forEach { item ->
+      var slots = MAX_SIMULTANEOUS_DOWNLOADS - currentDownloadItemParts.size
+      if (slots <= 0) return@forEach
+      item.downloadItemParts
+              .filter { part ->
+                part.completed &&
+                        !part.moved &&
+                        !part.failed &&
+                        !part.isMoving &&
+                        part !in currentDownloadItemParts &&
+                        File(part.destinationPath).exists() &&
+                        !hasActiveDestinationConflict(part)
+              }
+              .take(slots)
+              .forEach { part ->
+                currentDownloadItemParts.add(part)
+                part.downloadId = APP_MANAGED_DOWNLOAD_ID
+              }
+      slots = MAX_SIMULTANEOUS_DOWNLOADS - currentDownloadItemParts.size
+      if (slots <= 0) return@forEach
+      // "Never download on cellular" was only checked when Download was tapped, so parts queued at home
+      // kept going over mobile data after leaving. Hold new parts until Wi-Fi is back.
+      if (cellularBlocked()) return@forEach
+      item.getNextDownloadItemParts(slots).forEach { part ->
+        val existingFile = findSharedStorageFile(part)
+        if (existingFile != null) {
+          part.bytesDownloaded = existingFile.length()
+          part.progress = 100L
+          part.completedDestinationUri = existingFile.uri.toString()
+          part.reusedExistingFile = true
+          File(part.destinationPath).delete()
+          completePart(item, part)
+          clientEventEmitter.onDownloadItemPartUpdate(part)
+          return@forEach
+        }
+        if (completeFromExistingInternalCover(item, part)) return@forEach
+        if (hasActiveDestinationConflict(part)) {
+          leaveQueued(item, part)
+        } else if (part.fileSize <= 0L && currentDownloadItemParts.any { it.fileSize <= 0L }) {
+          leaveQueued(item, part)
+        } else if (tryReserve(part)) startDownload(item, part)
+        else {
+          part.waitingForSpace = true
+          part.lastUpdateTime = System.currentTimeMillis()
+          persist(item)
+          clientEventEmitter.onDownloadItemPartUpdate(part)
+        }
+      }
+    }
+    if (hasWork()) startWatchingDownloads() else notifyQueueChanged()
+  }
+
+  private fun startDownload(item: DownloadItem, part: DownloadItemPart) {
+    val stagingFile = File(part.destinationPath)
+    stagingFile.parentFile?.mkdirs()
+    part.downloadId = APP_MANAGED_DOWNLOAD_ID
+    part.waitingForSpace = false
+    part.lastUpdateTime = System.currentTimeMillis()
+    currentDownloadItemParts.add(part)
+    persist(item, force = true)
+    AbsLogger.info(tag, "Starting download for ${part.filename}")
+    refreshRouteForDownload()
+    val activeConfig = DeviceManager.serverConnectionConfig
+    val token =
+            if (activeConfig?.id == item.serverConnectionConfigId) activeConfig.token
+            else
+                    DeviceManager.getServerConnectionConfig(item.serverConnectionConfigId)?.token
+                            ?: DeviceManager.token
+    val url = serverUrl(item, part)
+    noteDownloadStart(part, url)
+    val handle =
+            InternalDownloadManager(
+                            stagingFile,
+                            part.fileSize,
+                            object : InternalProgressCallback {
+                              override fun onSizeResolved(totalBytes: Long) {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts || totalBytes < 0L) return
+                                  if (part.fileSize == totalBytes) return
+                                  AbsLogger.info(
+                                          tag,
+                                          "Using server size $totalBytes instead of metadata size ${part.fileSize} for ${part.filename}"
+                                  )
+                                  part.fileSize = totalBytes
+                                  part.lastUpdateTime = System.currentTimeMillis()
+                                  persist(item, force = true)
+                                  clientEventEmitter.onDownloadItemPartUpdate(part)
+                                }
+                              }
+
+                              override fun onProgress(totalBytesWritten: Long, progress: Long) {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts) return
+                                  part.bytesDownloaded = totalBytesWritten
+                                  part.progress = progress
+                                  part.lastUpdateTime = System.currentTimeMillis()
+                                  persist(item)
+                                }
+                              }
+
+                              override fun onComplete(failed: Boolean) {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts) return
+                                  part.failed = failed
+                                  part.completed = !failed
+                                  part.lastUpdateTime = System.currentTimeMillis()
+                                  activeCalls.remove(part.id)
+                                  persist(item, force = true)
+                                }
+                              }
+
+                              override fun onAuthError() {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts) return
+                                  handleAuthError(item, part)
+                                }
+                              }
+                            },
+                            { hasAvailableSpace(part) }
+                    )
+                    .download(url, token, ApiHandler.customHeadersFor(url, DeviceManager.getServerConnectionConfig(item.serverConnectionConfigId)))
+    if (part in currentDownloadItemParts && !part.completed && !part.failed) {
+      activeCalls[part.id] = handle
+    }
+  }
+
+  @Synchronized
+  private fun startWatchingDownloads() {
+    if (watcherRunning) return
+    watcherRunning = true
+    scope.launch {
+      while (true) {
+        val activeParts =
+                synchronized(this@DownloadItemManager) { currentDownloadItemParts.toList() }
+        activeParts.forEach(::handlePartUpdate)
+        synchronized(this@DownloadItemManager) {
+          checkUpdateDownloadQueue()
+          if (!hasWork()) {
+            watcherRunning = false
+            notifyQueueChanged()
+            return@launch
+          }
+        }
+        delay(WATCH_INTERVAL_MS)
+      }
+    }
+  }
+
+  private fun handlePartUpdate(part: DownloadItemPart) {
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+    val item =
+            synchronized(this) { downloadItemQueue.find { it.id == part.downloadItemId } }
+                    ?: run {
+                      removeActivePart(part)
+                      return
+                    }
+    if (!part.completed && !part.failed) {
+      val lastUpdate = part.lastUpdateTime ?: return
+      if (System.currentTimeMillis() - lastUpdate > STALL_TIMEOUT_MS) {
+        AbsLogger.error(tag, "Download stalled: ${part.filename}")
+        activeCalls.remove(part.id)?.cancel()
+        failOrRetry(item, part, "Download stalled")
+      }
+      return
+    }
+    if (part.failed) {
+      failOrRetry(item, part, "Transfer failed")
+      return
+    }
+    if (part.isInternalStorage) finalizeInternalFile(item, part) else moveDownloadedFile(item, part)
+  }
+
+  @Synchronized
+  private fun failOrRetry(item: DownloadItem, part: DownloadItemPart, reason: String) {
+    removeActivePart(part)
+    part.retryCount += 1
+    reservations.remove(part.destinationPath)
+    if (part.retryCount > MAX_RETRIES) {
+      markTerminalFailure(item, part, "$reason after $MAX_RETRIES retries")
+      return
+    }
+    part.failed = false
+    part.completed = false
+    part.downloadId = null
+    part.isMoving = false
+    persist(item, force = true)
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+  }
+
+  /** A 401 refreshes the token for this queued item's server without consuming transfer retries. */
+  @Synchronized
+  private fun handleAuthError(item: DownloadItem, part: DownloadItemPart) {
+    removeActivePart(part)
+    reservations.remove(part.destinationPath)
+    part.downloadId = null
+    part.isMoving = false
+    part.failed = false
+    part.completed = false
+    part.authRetryCount += 1
+    part.lastUpdateTime = System.currentTimeMillis()
+    if (part.authRetryCount > MAX_AUTH_RETRIES) {
+      markTerminalFailure(item, part, "Unauthorized after $MAX_AUTH_RETRIES token refresh attempts")
+      return
+    }
+
+    AbsLogger.info(
+            tag,
+            "Refreshing token after 401 for ${part.filename} (attempt ${part.authRetryCount})"
+    )
+    persist(item, force = true)
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+    refreshTokenThenResume(item.serverConnectionConfigId)
+  }
+
+  private fun refreshTokenThenResume(serverConnectionConfigId: String) {
+    if (!refreshingServerIds.add(serverConnectionConfigId)) return
+    apiHandler.refreshAuthTokens(serverConnectionConfigId) { result ->
+      synchronized(this@DownloadItemManager) {
+        refreshingServerIds.remove(serverConnectionConfigId)
+        when (result) {
+          is ApiHandler.RefreshResult.Success -> {
+            AbsLogger.info(
+                    tag,
+                    "Token refresh succeeded; resuming downloads for $serverConnectionConfigId"
+            )
+            checkUpdateDownloadQueue()
+          }
+          ApiHandler.RefreshResult.Rejected -> failParkedAuthParts(serverConnectionConfigId)
+          // Parked parts are still queued, so MAX_AUTH_RETRIES bounds the reattempts.
+          ApiHandler.RefreshResult.Transient -> {
+            AbsLogger.info(
+                    tag,
+                    "Token refresh could not be completed; retrying downloads for $serverConnectionConfigId"
+            )
+            checkUpdateDownloadQueue()
+          }
+        }
+      }
+    }
+  }
+
+  @Synchronized
+  private fun failParkedAuthParts(serverConnectionConfigId: String) {
+    downloadItemQueue.toList().forEach { item ->
+      if (item.serverConnectionConfigId != serverConnectionConfigId) return@forEach
+      item.downloadItemParts
+              .filter {
+                it.authRetryCount > 0 &&
+                        !it.completed &&
+                        !it.failed &&
+                        it.downloadId == null &&
+                        it !in currentDownloadItemParts
+              }
+              .forEach { part ->
+                markTerminalFailure(item, part, "Unable to refresh download authorization")
+              }
+    }
+  }
+
+  @Synchronized
+  private fun markTerminalFailure(item: DownloadItem, part: DownloadItemPart, reason: String) {
+    AbsLogger.error(tag, "$reason: ${part.filename}")
+    removeActivePart(part)
+    reservations.remove(part.destinationPath)
+    part.failed = true
+    part.completed = false
+    part.downloadId = null
+    part.isMoving = false
+    item.terminalFailureAt = item.terminalFailureAt ?: System.currentTimeMillis()
+    item.stagingCleanupAt = null
+    persist(item, force = true)
+    IncompleteDownloadCleanup.schedule(context, item)
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+    notifyQueueChanged()
+  }
+
+  private fun finalizeInternalFile(item: DownloadItem, part: DownloadItemPart) {
+    if (part.moved || part.isMoving) return
+    part.isMoving = true
+    val stagingFile = File(part.destinationPath)
+    val finalFile = File(part.finalDestinationPath)
+    finalFile.parentFile?.mkdirs()
+    val backup = File(finalFile.parentFile, ".${finalFile.name}.abs-backup")
+    try {
+      if (backup.exists() && !backup.delete()) throw IllegalStateException("Could not clear backup")
+      if (finalFile.exists() && !finalFile.renameTo(backup))
+              throw IllegalStateException("Could not protect existing file")
+      if (!stagingFile.renameTo(finalFile)) {
+        if (backup.exists()) backup.renameTo(finalFile)
+        throw IllegalStateException("Could not finalize internal staging file")
+      }
+      backup.delete()
+      AbsLogger.info(tag, "Move completed for ${part.filename} to ${finalFile.absolutePath}")
+      completePart(item, part)
+    } catch (e: Exception) {
+      part.isMoving = false
+      part.failed = true
+      failOrRetry(item, part, e.message ?: "Internal finalization failed")
+    }
+  }
+
+  private fun moveDownloadedFile(item: DownloadItem, part: DownloadItemPart) {
+    if (part.moved || part.isMoving) return
+    val root =
+            DocumentFile.fromTreeUri(context, Uri.parse(part.localFolderUrl))
+                    ?: return failFinalization(item, part, "Could not resolve SAF destination")
+    part.isMoving = true
+    persist(item, force = true)
+    scope.launch {
+      try {
+        if (!hasAvailableSpace(part))
+                throw IllegalStateException("Insufficient storage for SAF copy")
+        val folderKey = "${root.uri}/${part.finalDestinationSubfolder}"
+        val folderLock = safFolderLocks.computeIfAbsent(folderKey) { Any() }
+        val folder =
+                synchronized(folderLock) { getOrCreateFolder(root, part.finalDestinationSubfolder) }
+                        ?: throw IllegalStateException("Could not create SAF destination folder")
+        val temporaryName = ".${part.filename}.${part.id.hashCode()}.part"
+        folder.findFile(temporaryName)?.delete()
+        val temporary =
+                folder.createFile(mimeTypeFor(part), temporaryName)
+                        ?: throw IllegalStateException("Could not create SAF temporary file")
+        val staging = File(part.destinationPath)
+        FileInputStream(staging).use { input ->
+          context.contentResolver.openOutputStream(temporary.uri, "w")?.use { input.copyTo(it) }
+                  ?: throw IllegalStateException("Could not open SAF output stream")
+        }
+        if (temporary.length() != staging.length())
+                throw IllegalStateException("SAF copy size mismatch")
+        val existing = findDocumentByFilename(folder, part)
+        if (existing != null && !existing.delete())
+                throw IllegalStateException("Could not replace existing file")
+        if (!temporary.renameTo(part.filename))
+                throw IllegalStateException("Could not finalize SAF temporary file")
+        val destination =
+                findDocumentByFilename(folder, part)
+                        ?: throw IllegalStateException("Could not reopen finalized SAF file")
+        if (destination.length() != staging.length())
+                throw IllegalStateException("SAF final size mismatch")
+        if (!staging.delete()) AbsLogger.error(tag, "Could not remove staging file ${staging.name}")
+        part.completedDestinationUri = destination.uri.toString()
+        AbsLogger.info(tag, "Move completed for ${part.filename} to ${destination.uri}")
+        completePart(item, part)
+      } catch (e: Exception) {
+        failFinalization(item, part, "SAF copy failed: ${e.message}")
+      }
+    }
+  }
+
+  @Synchronized
+  private fun failFinalization(item: DownloadItem, part: DownloadItemPart, message: String) {
+    AbsLogger.error(tag, message)
+    part.isMoving = false
+    part.failed = true
+    failOrRetry(item, part, message)
+  }
+
+  @Synchronized
+  private fun completePart(item: DownloadItem, part: DownloadItemPart) {
+    part.moved = true
+    part.completed = true
+    part.failed = false
+    part.isMoving = false
+    reservations.remove(part.destinationPath)
+    removeActivePart(part)
+    persist(item, force = true)
+    checkDownloadItemFinished(item)
+  }
+
+  @Synchronized
+  private fun checkDownloadItemFinished(item: DownloadItem) {
+    if (!item.isDownloadFinished || !finalizingItems.add(item.id)) return
+    IncompleteDownloadCleanup.cancel(context, item.id)
+    scope.launch {
+      try {
+        val scanLock = scanLocks.computeIfAbsent(scanDestinationKey(item)) { Any() }
+        synchronized(scanLock) {
+          folderScanner.scanDownloadItem(item) { scanResult ->
+            val event =
+                    JSObject().apply {
+                      put("libraryItemId", item.id)
+                      put("localFolderId", item.localFolder.id)
+                      scanResult?.localLibraryItem?.let {
+                        put("localLibraryItem", JSObject(jacksonMapper.writeValueAsString(it)))
+                      }
+                      scanResult?.localMediaProgress?.let {
+                        put("localMediaProgress", JSObject(jacksonMapper.writeValueAsString(it)))
+                      }
+                    }
+            clientEventEmitter.onDownloadItemComplete(event)
+            synchronized(this@DownloadItemManager) {
+              downloadItemQueue.remove(item)
+              DeviceManager.dbManager.removeDownloadItem(item.id)
+            }
+          }
+        }
+      } catch (e: Exception) {
+        // The files are already in place, so leave the item queued for restoreQueue to rescan.
+        AbsLogger.error(tag, "Could not finalize download item ${item.id}: ${e.message}")
+      } finally {
+        synchronized(this@DownloadItemManager) {
+          finalizingItems.remove(item.id)
+          notifyQueueChanged()
+        }
+      }
+    }
+  }
+
+  private fun tryReserve(part: DownloadItemPart): Boolean {
+    val staging = File(part.destinationPath)
+    staging.parentFile?.mkdirs()
+    val expectedSize = if (part.fileSize > 0L) part.fileSize else UNKNOWN_PART_RESERVATION_BYTES
+    val remaining =
+            (expectedSize - (staging.takeIf(File::exists)?.length() ?: 0L)).coerceAtLeast(0L)
+    val required = if (part.isInternalStorage) remaining else remaining + expectedSize
+    val key = storageKey(staging)
+    val fs = statFsFor(staging)
+    val headroom = max(MIN_FREE_SPACE_BYTES, fs.totalBytes / 20L)
+    val alreadyReserved = reservations.filterKeys { storageKey(File(it)) == key }.values.sum()
+    if (fs.availableBytes - alreadyReserved < required + headroom) return false
+    reservations[part.destinationPath] = required
+    return true
+  }
+
+  private fun hasAvailableSpace(part: DownloadItemPart): Boolean {
+    val staging = File(part.destinationPath)
+    val fs = statFsFor(staging)
+    return fs.availableBytes >= max(MIN_FREE_SPACE_BYTES, fs.totalBytes / 20L)
+  }
+
+  private fun statFsFor(staging: File): StatFs {
+    var directory = staging.parentFile ?: context.filesDir
+    directory.mkdirs()
+    while (!directory.exists()) directory = directory.parentFile ?: context.filesDir
+    return StatFs(directory.absolutePath)
+  }
+
+  private fun storageKey(file: File): String =
+          if (file.absolutePath.startsWith(context.filesDir.absolutePath)) "internal"
+          else "external"
+
+  @Synchronized
+  private fun removeActivePart(part: DownloadItemPart) {
+    noteDownloadEnd(part)
+    activeCalls.remove(part.id)
+    currentDownloadItemParts.remove(part)
+  }
+
+  private fun persist(item: DownloadItem, force: Boolean = false) {
+    val now = System.currentTimeMillis()
+    if (!force && now - (lastPersistTime[item.id] ?: 0L) < PERSIST_INTERVAL_MS) return
+    lastPersistTime[item.id] = now
+    DeviceManager.dbManager.saveDownloadItem(item)
+  }
+
+  private fun notifyQueueChanged() {
+    clientEventEmitter.onQueueChanged(hasWork())
+  }
+
+  fun destroy() {
+    activeCalls.values.forEach(InternalDownloadManager.DownloadHandle::cancel)
+    activeCalls.clear()
+    scope.cancel()
+  }
+
+  private fun getOrCreateFolder(root: DocumentFile, relativePath: String): DocumentFile? {
+    var current = root
+    relativePath.split('/').filter { it.isNotBlank() }.forEach { segment ->
+      if (segment == "." || segment == "..") return null
+      current = current.findFile(segment) ?: current.createDirectory(segment) ?: return null
+    }
+    return current
+  }
+
+  private fun findSharedStorageFile(part: DownloadItemPart): DocumentFile? {
+    if (part.isInternalStorage) return null
+    val root = DocumentFile.fromTreeUri(context, Uri.parse(part.localFolderUrl)) ?: return null
+    var folder = root
+    part.finalDestinationSubfolder.split('/').filter { it.isNotBlank() }.forEach { segment ->
+      if (segment == "." || segment == "..") return null
+      folder = folder.findFile(segment) ?: return null
+    }
+    val file = findDocumentByFilename(folder, part) ?: return null
+    if (!file.isFile) return null
+    if (part.fileSize > 0L && file.length() != part.fileSize) return null
+    if (part.fileSize <= 0L && file.length() <= 0L) return null
+    return file
+  }
+
+  private fun completeFromExistingInternalCover(
+          item: DownloadItem,
+          part: DownloadItemPart
+  ): Boolean {
+    if (!part.isInternalStorage || !part.serverPath.endsWith("/cover")) return false
+    val file = File(part.finalDestinationPath)
+    if (!file.isFile || file.length() <= 0L) return false
+    if (part.fileSize > 0L && file.length() != part.fileSize) return false
+    part.bytesDownloaded = file.length()
+    part.progress = 100L
+    part.reusedExistingFile = true
+    AbsLogger.info(tag, "Reusing existing cover ${part.filename}")
+    File(part.destinationPath).delete()
+    completePart(item, part)
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+    return true
+  }
+
+  private fun hasActiveDestinationConflict(part: DownloadItemPart): Boolean =
+          currentDownloadItemParts.any { activePart ->
+            activePart !== part &&
+                    activePart.localFolderId == part.localFolderId &&
+                    activePart.finalDestinationPath == part.finalDestinationPath
+          }
+
+  private fun leaveQueued(item: DownloadItem, part: DownloadItemPart) {
+    if (!part.waitingForSpace) return
+    part.waitingForSpace = false
+    part.downloadId = null
+    persist(item)
+    clientEventEmitter.onDownloadItemPartUpdate(part)
+  }
+
+  private fun scanDestinationKey(item: DownloadItem): String =
+          "${item.localFolder.id}:${item.itemFolderPath}"
+
+  private fun finalizedFileExists(part: DownloadItemPart): Boolean {
+    if (part.isInternalStorage) {
+      val file = File(part.finalDestinationPath)
+      return file.isFile &&
+              if (part.fileSize > 0L) file.length() == part.fileSize else file.length() > 0L
+    }
+    part.completedDestinationUri?.let { uri ->
+      try {
+        val file = DocumentFile.fromSingleUri(context, Uri.parse(uri))
+        if (file?.isFile == true && (part.fileSize <= 0L || file.length() == part.fileSize))
+                return true
+      } catch (e: Exception) {
+        AbsLogger.error(tag, "Could not validate SAF file ${part.filename}: ${e.message}")
+      }
+    }
+    return findSharedStorageFile(part) != null
+  }
+
+  /** Resets an unmoved part when recovery crosses a service-session boundary. */
+  private fun resetPartForFreshDownload(part: DownloadItemPart): Boolean {
+    val stagingFile = File(part.destinationPath)
+    if (stagingFile.exists() && !stagingFile.delete()) {
+      AbsLogger.error(tag, "Could not delete staging file ${part.filename}")
+      part.failed = true
+      return false
+    }
+    part.completed = false
+    part.bytesDownloaded = 0L
+    part.progress = 0L
+    part.failed = false
+    part.isMoving = false
+    part.downloadId = null
+    part.retryCount = 0
+    part.authRetryCount = 0
+    part.waitingForSpace = false
+    part.reusedExistingFile = false
+    return true
+  }
+
+  private fun findDocumentByFilename(folder: DocumentFile, part: DownloadItemPart): DocumentFile? {
+    folder.findFile(part.filename)?.let {
+      return it
+    }
+    val expectedBaseName = part.filename.substringBeforeLast('.')
+    return folder.listFiles().firstOrNull { document ->
+      document.name == part.filename ||
+              document.fullName == part.filename ||
+              (part.audioTrack != null &&
+                      document.isFile &&
+                      ((document.name ?: "").substringBeforeLast('.') == expectedBaseName ||
+                              document.fullName.substringBeforeLast('.') == expectedBaseName))
+    }
+  }
+
+  private fun mimeTypeFor(part: DownloadItemPart): String =
+          part.audioTrack?.mimeType
+                  ?: when (part.ebookFile?.ebookFormat?.lowercase()) {
+                    "epub" -> "application/epub+zip"
+                    "pdf" -> "application/pdf"
+                    else -> "image/jpeg"
+                  }
 
   /**
-   * Headers for one part's request. The custom headers (CF cookie, service tokens) only go to the
-   * server's primary address, never to the LAN address, which Cloudflare isn't in front of and which
-   * something else could be answering. The access token travels as a header instead of in the URL, so
-   * it isn't written to logs or frozen into the URL when the item is queued.
+   * The URL for a part on the route in use right now. An item can wait in the queue for a long time and the
+   * LAN can come or go meanwhile, so for the active server the address is taken when the part starts, not
+   * when it was queued. A queued item of another saved server keeps its own (primary) address.
    */
-  // When each running part started and which route it was given, for the line written to Settings > Logs when it ends
-  private class PartRun(val startedAt: Long, val route: String)
-  private val partRuns = ConcurrentHashMap<String, PartRun>()
+  private fun serverUrl(item: DownloadItem, part: DownloadItemPart): String {
+    val rawCover = if (part.serverPath.endsWith("/cover")) "?raw=1" else ""
+    val base =
+            if (item.serverConnectionConfigId == DeviceManager.serverConnectionConfigId) DeviceManager.serverAddress
+            else item.serverAddress
+    return "$base${part.serverPath}$rawCover"
+  }
+
+  private fun cellularBlocked(): Boolean {
+    val setting = DeviceManager.deviceData.deviceSettings?.downloadUsingCellular
+    if (setting != DownloadUsingCellularSetting.NEVER) return false
+    // Asked directly: the player service's own flag is only kept up to date while it is running
+    val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    return connectivityManager?.isActiveNetworkMetered == true
+  }
 
   /**
    * Makes sure the route is fresh when a part starts: the stored one can be minutes old, and one missed
    * 1-second LAN check used to send a whole file through Cloudflare. A longer re-check runs when the LAN
-   * isn't the route in use. At most once a minute, so a book with many files isn't held up by a wait
-   * before each one when the LAN isn't there (away from home). Skipped on the main thread, where
-   * network calls aren't allowed.
+   * isn't the route in use, at most once a minute so a book with many files isn't held up before each one.
+   * Skipped on the main thread, where network calls aren't allowed.
    */
   @Volatile private var lastRouteRecheckAt = 0L
 
@@ -124,17 +824,21 @@ class DownloadItemManager(
     try {
       EndpointResolver.resolve(config, force = true, probeTimeoutMs = 3000L)
     } catch (e: Exception) {
-      Log.e(tag, "Route re-check before download failed", e)
+      AbsLogger.error(tag, "Route re-check before download failed: ${e.message}")
     }
   }
 
-  /** Writes one line to Settings > Logs when a part starts: which route and which downloader it got */
-  private fun noteDownloadStart(part: DownloadItemPart, url: String, downloader: String) {
+  // When each running part started and which route it was given, for the line written to Settings > Logs when it ends
+  private class PartRun(val startedAt: Long, val route: String)
+  private val partRuns = ConcurrentHashMap<String, PartRun>()
+
+  /** Writes one line to Settings > Logs when a part starts: which route it got */
+  private fun noteDownloadStart(part: DownloadItemPart, url: String) {
     val config = DeviceManager.serverConnectionConfig
     EndpointResolver.noteUse(config, url)
     val route = EndpointResolver.routeLabel(config, url)
     partRuns[part.id] = PartRun(System.currentTimeMillis(), route)
-    AbsLogger.info(tag, "Download of \"${part.filename}\" started on the $route ($downloader)")
+    AbsLogger.info(tag, "Download of \"${part.filename}\" started on the $route")
   }
 
   /** Writes the result line when a part ends: size, time, average speed and the route it used */
@@ -146,525 +850,15 @@ class DownloadItemManager(
     AbsLogger.info(tag, "Download of \"${part.filename}\" $state: ${"%.1f".format(mb)} MB in ${seconds}s (${"%.1f".format(mb / seconds)} MB/s) on the ${run.route}")
   }
 
-  private fun requestHeaders(url: String): Map<String, String> {
-    val headers = LinkedHashMap<String, String>()
-    ApiHandler.customHeadersFor(url, DeviceManager.serverConnectionConfig)?.let { headers.putAll(it) }
-    headers["Authorization"] = "Bearer ${DeviceManager.token}"
-    return headers
-  }
-
-  /**
-   * Removes what a download that was interrupted by the process dying left behind: partial files and
-   * the saved queue entries. Nothing resumes them (the in-memory queue is gone), so without this the
-   * partial files and database entries stayed forever.
-   */
-  fun cleanUpInterruptedDownloads() {
-    if (!cleanedUpInterrupted.compareAndSet(false, true)) return
-    GlobalScope.launch(Dispatchers.IO) {
-      try {
-        // Not the items of this run: one queued right after startup is saved before this read happens
-        val leftovers = DeviceManager.dbManager.getDownloadItems().filter { saved -> downloadItemQueue.none { it.id == saved.id } }
-        leftovers.forEach { item ->
-          // A finished book whose queue entry outlived the process (the scan saved the library item
-          // before the entry was removed) owns its files; only the stale entry goes
-          val alreadyAdded = DeviceManager.dbManager.getLocalLibraryItemByLId(item.libraryItemId) != null
-          if (!alreadyAdded) item.downloadItemParts.forEach { part -> deletePartFiles(part, item.isInternalStorage) }
-          DeviceManager.dbManager.removeDownloadItem(item.id)
-        }
-        if (leftovers.isNotEmpty()) AbsLogger.info(tag, "cleanUpInterruptedDownloads: Removed ${leftovers.size} interrupted download(s) from a previous run")
-      } catch (e: Exception) {
-        Log.e(tag, "cleanUpInterruptedDownloads failed", e)
-      }
-    }
-  }
-
-  /** Deletes the files a part wrote: the temp file, and for internal storage the file at its final path */
-  private fun deletePartFiles(part: DownloadItemPart, internal: Boolean) {
-    try {
-      part.destinationUri.path?.let { File(it).delete() }
-      if (internal) File(part.finalDestinationPath).delete()
-    } catch (e: Exception) {
-      Log.e(tag, "Failed to delete files of part ${part.filename}", e)
-    }
-  }
-
-  /** Adds a download item to the queue and starts processing the queue. */
-  fun addDownloadItem(downloadItem: DownloadItem) {
-    DeviceManager.dbManager.saveDownloadItem(downloadItem)
-    Log.i(tag, "Add download item ${downloadItem.media.metadata.title}")
-
-    downloadItemQueue.add(downloadItem)
-    clientEventEmitter.onDownloadItem(downloadItem)
-    checkUpdateDownloadQueue()
-  }
-
-  private fun cellularBlocked(): Boolean {
-    val setting = DeviceManager.deviceData.deviceSettings?.downloadUsingCellular
-    if (setting != DownloadUsingCellularSetting.NEVER) return false
-    // Asked directly: the player service's own flag is only kept up to date while it is running
-    val connectivityManager = mainActivity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    return connectivityManager?.isActiveNetworkMetered == true
-  }
-
-  private fun hasUnstartedParts(): Boolean {
-    return downloadItemQueue.any { item -> item.downloadItemParts.any { !it.completed && it.downloadId == null } }
-  }
-
-  /** Checks and updates the download queue. */
-  private fun checkUpdateDownloadQueue() {
-    synchronized(queueLock) {
-      var blocked = false
-      for (downloadItem in downloadItemQueue) {
-        val numPartsToGet = maxSimultaneousDownloads - currentDownloadItemParts.size
-        if (numPartsToGet <= 0) break
-
-        // "Never download on cellular" was only checked when Download was tapped, so parts queued at
-        // home kept going over mobile data after leaving. Hold new parts until Wi-Fi is back.
-        if (cellularBlocked()) {
-          blocked = true
-          break
-        }
-
-        val nextDownloadItemParts = downloadItem.getNextDownloadItemParts(numPartsToGet)
-        Log.d(
-                tag,
-                "checkUpdateDownloadQueue: numPartsToGet=$numPartsToGet, nextDownloadItemParts=${nextDownloadItemParts.size}"
-        )
-
-        if (nextDownloadItemParts.isNotEmpty()) {
-          processDownloadItemParts(nextDownloadItemParts)
-        }
-      }
-      networkBlocked = blocked
-    }
-
-    if (currentDownloadItemParts.isNotEmpty() || hasUnstartedParts()) startWatchingDownloads()
-  }
-
-  /** Processes the download item parts. */
-  private fun processDownloadItemParts(nextDownloadItemParts: List<DownloadItemPart>) {
-    nextDownloadItemParts.forEach { startPart(it) }
-  }
-
-  /** Starts one part. A part that can't even start is marked failed rather than left pending. */
-  private fun startPart(part: DownloadItemPart) {
-    try {
-      refreshRouteForDownload()
-      // Which downloader a part uses is decided once, here: the address it resolves to can change
-      // later (LAN to primary), and the watcher must keep treating it the same way
-      when {
-        part.isInternalStorage -> startInternalDownload(part)
-        part.serverUrl.startsWith("http://") -> startOkHttpExternalDownload(part)
-        else -> startExternalDownload(part)
-      }
-    } catch (e: Exception) {
-      Log.e(tag, "Failed to start download part ${part.filename}", e)
-      part.failed = true
-      part.completed = true
-      if (part.downloadId == null) part.downloadId = -1
-      if (!currentDownloadItemParts.contains(part)) currentDownloadItemParts.add(part)
-    }
-  }
-
-  /** Starts an internal download. */
-  private fun startInternalDownload(downloadItemPart: DownloadItemPart) {
-    val file = File(downloadItemPart.finalDestinationPath)
-    file.parentFile?.mkdirs()
-
-    val fileOutputStream = FileOutputStream(downloadItemPart.finalDestinationPath)
-    val internalProgressCallback =
-            object : InternalProgressCallback {
-              override fun onProgress(totalBytesWritten: Long, progress: Long) {
-                downloadItemPart.bytesDownloaded = totalBytesWritten
-                downloadItemPart.progress = progress
-              }
-
-              override fun onComplete(failed: Boolean) {
-                downloadItemPart.failed = failed
-                downloadItemPart.completed = true
-              }
-            }
-
-    val url = downloadItemPart.serverUrl
-    noteDownloadStart(downloadItemPart, url, "in-app downloader")
-    Log.d(tag, "Start internal download to destination path ${downloadItemPart.finalDestinationPath}")
-    downloadItemPart.downloadId = 1
-    currentDownloadItemParts.add(downloadItemPart)
-    InternalDownloadManager(fileOutputStream, internalProgressCallback).download(url, requestHeaders(url))
-  }
-
-  /** Starts an external download. */
-  private fun startExternalDownload(downloadItemPart: DownloadItemPart) {
-    // The system downloader doesn't always create the folders of a temp file path
-    downloadItemPart.destinationUri.path?.let { File(it).parentFile?.mkdirs() }
-    val url = downloadItemPart.serverUrl
-    noteDownloadStart(downloadItemPart, url, "system downloader")
-    val wifiOnly = DeviceManager.deviceData.deviceSettings?.downloadUsingCellular == DownloadUsingCellularSetting.NEVER
-    val dlRequest = downloadItemPart.getDownloadRequest(url, requestHeaders(url), wifiOnly)
-    val downloadId = downloadManager.enqueue(dlRequest)
-    downloadItemPart.downloadId = downloadId
-    Log.d(tag, "checkUpdateDownloadQueue: Starting download item part, downloadId=$downloadId")
-    currentDownloadItemParts.add(downloadItemPart)
-  }
-
-  /**
-   * Downloads via OkHttp (in-process) instead of the system DownloadManager.
-   * Used for HTTP URLs where the system DownloadManager may fail due to network
-   * routing differences (e.g. VPN split-tunnel) or cleartext restrictions.
-   * Writes to the temp destination first; the standard moveDownloadedFile step
-   * then moves it to the user's custom folder.
-   */
-  private fun startOkHttpExternalDownload(downloadItemPart: DownloadItemPart) {
-    downloadItemPart.usesOkHttp = true
-    val tempPath = downloadItemPart.destinationUri.path ?: run {
-      Log.e(tag, "OkHttp external download: destinationUri has no path for ${downloadItemPart.filename}")
-      downloadItemPart.failed = true
-      downloadItemPart.completed = true
-      downloadItemPart.downloadId = -1
-      currentDownloadItemParts.add(downloadItemPart)
-      return
-    }
-    val file = File(tempPath)
-    file.parentFile?.mkdirs()
-    val fos = FileOutputStream(file)
-    val progressCallback = object : InternalProgressCallback {
-      override fun onProgress(totalBytesWritten: Long, progress: Long) {
-        downloadItemPart.bytesDownloaded = totalBytesWritten
-        downloadItemPart.progress = progress
-      }
-      override fun onComplete(failed: Boolean) {
-        downloadItemPart.failed = failed
-        downloadItemPart.completed = true
-      }
-    }
-    val url = downloadItemPart.serverUrl
-    noteDownloadStart(downloadItemPart, url, "in-app downloader")
-    Log.d(tag, "Start OkHttp external download to $tempPath")
-    downloadItemPart.downloadId = 1
-    currentDownloadItemParts.add(downloadItemPart)
-    InternalDownloadManager(fos, progressCallback).download(url, requestHeaders(url))
-  }
-
-  /** Starts watching the downloads. */
-  private fun startWatchingDownloads() {
-    if (!watching.compareAndSet(false, true)) return // Already watching
-
-    GlobalScope.launch(Dispatchers.IO) {
-      Log.d(tag, "Starting watching downloads")
-      try {
-        while (currentDownloadItemParts.isNotEmpty() || hasUnstartedParts()) {
-          val itemParts = currentDownloadItemParts.filter { !it.isMoving }
-          for (downloadItemPart in itemParts) {
-            when {
-              downloadItemPart.isInternalStorage -> handleInternalDownloadPart(downloadItemPart)
-              downloadItemPart.usesOkHttp -> handleOkHttpExternalDownloadPart(downloadItemPart)
-              else -> handleExternalDownloadPart(downloadItemPart)
-            }
-          }
-
-          // Waiting for Wi-Fi: no need to look every half second
-          delay(if (networkBlocked && currentDownloadItemParts.isEmpty()) 3000 else 500)
-
-          if (currentDownloadItemParts.size < maxSimultaneousDownloads) {
-            checkUpdateDownloadQueue()
-          }
-        }
-      } catch (e: Exception) {
-        Log.e(tag, "Download watcher failed", e)
-      } finally {
-        Log.d(tag, "Finished watching downloads")
-        watching.set(false)
-      }
-
-      // A part that was added just as the loop ended still needs watching
-      if (currentDownloadItemParts.isNotEmpty()) startWatchingDownloads()
-    }
-  }
-
-  /** Sends a part's state to JS, but only if it changed since the last time */
-  private fun emitPartUpdate(downloadItemPart: DownloadItemPart) {
-    val signature = "${downloadItemPart.bytesDownloaded}|${downloadItemPart.completed}|${downloadItemPart.failed}|${downloadItemPart.isMoving}|${downloadItemPart.moved}"
-    if (lastEmitted.put(downloadItemPart.id, signature) == signature) return
-    clientEventEmitter.onDownloadItemPartUpdate(downloadItemPart)
-  }
-
-  private fun removePart(downloadItemPart: DownloadItemPart) {
-    noteDownloadEnd(downloadItemPart)
-    currentDownloadItemParts.remove(downloadItemPart)
-    lastEmitted.remove(downloadItemPart.id)
-  }
-
-  /** Handles an internal download part. */
-  private fun handleInternalDownloadPart(downloadItemPart: DownloadItemPart) {
-    emitPartUpdate(downloadItemPart)
-
-    if (downloadItemPart.completed) {
-      val downloadItem = downloadItemQueue.find { it.id == downloadItemPart.downloadItemId }
-      downloadItem?.let { checkDownloadItemFinished(it) }
-      removePart(downloadItemPart)
-    }
-  }
-
-  /** Handles an OkHttp-based external download part (HTTP URLs to custom folder). */
-  private fun handleOkHttpExternalDownloadPart(downloadItemPart: DownloadItemPart) {
-    emitPartUpdate(downloadItemPart)
-    if (!downloadItemPart.completed) return
-
-    val downloadItem = downloadItemQueue.find { it.id == downloadItemPart.downloadItemId }
-    if (downloadItem == null) {
-      removePart(downloadItemPart)
-      return
-    }
-    if (downloadItemPart.failed) {
-      checkDownloadItemFinished(downloadItem)
-      removePart(downloadItemPart)
-    } else {
-      moveDownloadedFile(downloadItem, downloadItemPart)
-    }
-  }
-
-  /** Handles an external download part. */
-  private fun handleExternalDownloadPart(downloadItemPart: DownloadItemPart) {
-    val downloadCheckStatus = checkDownloadItemPart(downloadItemPart)
-    emitPartUpdate(downloadItemPart)
-
-    // Will move to final destination, remove current item parts, and check if download item is
-    // finished
-    handleDownloadItemPartCheck(downloadCheckStatus, downloadItemPart)
-  }
-
-  /** Checks the status of a download item part. */
-  private fun checkDownloadItemPart(downloadItemPart: DownloadItemPart): DownloadCheckStatus {
-    val downloadId = downloadItemPart.downloadId ?: return DownloadCheckStatus.Failed
-
-    val query = DownloadManager.Query().setFilterById(downloadId)
-    downloadManager.query(query).use {
-      if (it.moveToFirst()) {
-        val bytesColumnIndex = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-        val statusColumnIndex = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
-        val bytesDownloadedColumnIndex =
-                it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-
-        val totalBytes = if (bytesColumnIndex >= 0) it.getLong(bytesColumnIndex) else 0L
-        val downloadStatus = if (statusColumnIndex >= 0) it.getInt(statusColumnIndex) else 0
-        val bytesDownloadedSoFar =
-                if (bytesDownloadedColumnIndex >= 0) it.getLong(bytesDownloadedColumnIndex) else 0
-        val mediaTypeColumnIndex = it.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
-        val mediaType = if (mediaTypeColumnIndex >= 0) it.getString(mediaTypeColumnIndex) ?: "" else ""
-
-        return when (downloadStatus) {
-          DownloadManager.STATUS_SUCCESSFUL -> {
-            // A stale Cloudflare session makes the downloader follow the redirect and "successfully"
-            // save the login page. Audio and ebook files are never HTML.
-            if (mediaType.startsWith("text/html", ignoreCase = true)) {
-              Log.e(tag, "checkDownloads Download ${downloadItemPart.filename} came back as an HTML page, not a media file — treating as failed")
-              downloadManager.remove(downloadId)
-              downloadItemPart.completed = true
-              downloadItemPart.failed = true
-              AbsCfZeroTrust.checkSessionAndNotify()
-              return DownloadCheckStatus.Failed
-            }
-            Log.d(tag, "checkDownloads Download ${downloadItemPart.filename} Successful")
-            downloadItemPart.completed = true
-            downloadItemPart.progress = 1
-            downloadItemPart.bytesDownloaded = bytesDownloadedSoFar
-
-            DownloadCheckStatus.Successful
-          }
-          DownloadManager.STATUS_FAILED -> {
-            Log.d(tag, "checkDownloads Download ${downloadItemPart.filename} Failed")
-            downloadItemPart.completed = true
-            downloadItemPart.failed = true
-
-            AbsCfZeroTrust.checkSessionAndNotify()
-
-            DownloadCheckStatus.Failed
-          }
-          else -> {
-            val percentProgress =
-                    if (totalBytes > 0) ((bytesDownloadedSoFar * 100L) / totalBytes) else 0
-            downloadItemPart.progress = percentProgress
-            downloadItemPart.bytesDownloaded = bytesDownloadedSoFar
-
-            DownloadCheckStatus.InProgress
-          }
-        }
-      } else {
-        Log.d(tag, "Download ${downloadItemPart.filename} not found in dlmanager")
-        downloadItemPart.completed = true
-        downloadItemPart.failed = true
-        return DownloadCheckStatus.Failed
-      }
-    }
-  }
-
-  /** Handles the result of a download item part check. */
-  private fun handleDownloadItemPartCheck(
-          downloadCheckStatus: DownloadCheckStatus,
-          downloadItemPart: DownloadItemPart
-  ) {
-    val downloadItem = downloadItemQueue.find { it.id == downloadItemPart.downloadItemId }
-    if (downloadItem == null) {
-      Log.e(
-              tag,
-              "Download item part finished but download item not found ${downloadItemPart.filename}"
-      )
-      removePart(downloadItemPart)
-    } else if (downloadCheckStatus == DownloadCheckStatus.Successful) {
-      moveDownloadedFile(downloadItem, downloadItemPart)
-    } else if (downloadCheckStatus != DownloadCheckStatus.InProgress) {
-      checkDownloadItemFinished(downloadItem)
-      removePart(downloadItemPart)
-    }
-  }
-
-  /** Moves the downloaded file to its final destination. */
-  private fun moveDownloadedFile(downloadItem: DownloadItem, downloadItemPart: DownloadItemPart) {
-    val file = DocumentFileCompat.fromUri(mainActivity, downloadItemPart.destinationUri)
-    Log.d(tag, "DOWNLOAD: DESTINATION URI ${downloadItemPart.destinationUri}")
-
-    val fcb =
-            object : FileCallback() {
-              override fun onPrepare() {
-                Log.d(tag, "DOWNLOAD: PREPARING MOVE FILE")
-              }
-
-              override fun onFailed(errorCode: ErrorCode) {
-                Log.e(tag, "DOWNLOAD: FAILED TO MOVE FILE $errorCode")
-                downloadItemPart.failed = true
-                downloadItemPart.isMoving = false
-                file?.delete()
-                checkDownloadItemFinished(downloadItem)
-                removePart(downloadItemPart)
-              }
-
-              override fun onCompleted(result: Any) {
-                Log.d(tag, "DOWNLOAD: FILE MOVE COMPLETED")
-                val resultDocFile = result as DocumentFile
-                Log.d(
-                        tag,
-                        "DOWNLOAD: COMPLETED FILE INFO (name=${resultDocFile.name}) ${resultDocFile.getAbsolutePath(mainActivity)}"
-                )
-
-                // Rename to fix appended .mp3 on m4b/m4a files
-                //  REF: https://github.com/anggrayudi/SimpleStorage/issues/94
-                val docNameLowerCase = resultDocFile.name?.lowercase(Locale.getDefault()) ?: ""
-                if (docNameLowerCase.endsWith(".m4b.mp3") || docNameLowerCase.endsWith(".m4a.mp3")
-                ) {
-                  resultDocFile.renameTo(downloadItemPart.filename)
-                }
-
-                downloadItemPart.movedDocUri = resultDocFile.uri.toString()
-                downloadItemPart.moved = true
-                downloadItemPart.isMoving = false
-                checkDownloadItemFinished(downloadItem)
-                removePart(downloadItemPart)
-              }
-            }
-
-    val localFolderFile =
-            DocumentFileCompat.fromUri(mainActivity, Uri.parse(downloadItemPart.localFolderUrl))
-    if (localFolderFile == null) {
-      // Failed
-      downloadItemPart.failed = true
-      Log.e(tag, "Local Folder File from uri is null")
-      checkDownloadItemFinished(downloadItem)
-      removePart(downloadItemPart)
-    } else {
-      downloadItemPart.isMoving = true
-      val mimetype = if (downloadItemPart.audioTrack != null) MimeType.AUDIO else MimeType.IMAGE
-      val fileDescription =
-              FileDescription(
-                      downloadItemPart.filename,
-                      downloadItemPart.finalDestinationSubfolder,
-                      mimetype
-              )
-      file?.moveFileTo(mainActivity, localFolderFile, fileDescription, fcb)
-    }
-  }
-
-  /** Checks if a download item is finished and processes it. */
-  private fun checkDownloadItemFinished(downloadItem: DownloadItem) {
-    if (!downloadItem.isDownloadFinished) return
-    // Every completed part of a finished item arrives here; only the first one may finish it
-    if (!finishingItems.add(downloadItem.id)) return
-
-    val failedParts = downloadItem.downloadItemParts.count { it.failed }
-    if (failedParts > 0) {
-      // A book with a missing or empty track isn't a usable download. Previously it was scanned
-      // anyway, producing a book with a broken track (or, in a picked folder, with every later track
-      // offset by the missing one's length) and no error. Remove what was downloaded and tell JS.
-      Log.e(tag, "Download Item ${downloadItem.media.metadata.title} failed: $failedParts of ${downloadItem.downloadItemParts.size} files failed")
-      AbsLogger.error(tag, "Download of \"${downloadItem.itemTitle}\" failed: $failedParts of ${downloadItem.downloadItemParts.size} files could not be downloaded, so nothing was added")
-      downloadItem.downloadItemParts.forEach { part ->
-        deletePartFiles(part, downloadItem.isInternalStorage)
-        // Parts that had already been moved into the picked folder
-        part.movedDocUri?.let { uri ->
-          try {
-            DocumentFileCompat.fromUri(mainActivity, Uri.parse(uri))?.delete()
-          } catch (e: Exception) {
-            Log.e(tag, "Failed to remove moved file of a failed download: ${part.filename}", e)
-          }
-        }
-      }
-      if (downloadItem.isInternalStorage) File(downloadItem.itemFolderPath).delete() // only removes an empty folder
-
-      val jsobj =
-              JSObject().apply {
-                put("libraryItemId", downloadItem.id)
-                put("localFolderId", downloadItem.localFolder.id)
-                put("failedParts", failedParts)
-                put("totalParts", downloadItem.downloadItemParts.size)
-              }
-      GlobalScope.launch(Dispatchers.Main) {
-        clientEventEmitter.onDownloadItemComplete(jsobj)
-        downloadItemQueue.remove(downloadItem)
-        DeviceManager.dbManager.removeDownloadItem(downloadItem.id)
-        finishingItems.remove(downloadItem.id)
-      }
-      return
-    }
-
-    Log.i(tag, "Download Item finished ${downloadItem.media.metadata.title}")
-
-    GlobalScope.launch(Dispatchers.IO) {
-      folderScanner.scanDownloadItem(downloadItem) { downloadItemScanResult ->
-        Log.d(
-                tag,
-                "Item download complete ${downloadItem.itemTitle} | local library item id: ${downloadItemScanResult?.localLibraryItem?.id}"
-        )
-
-        // The temp folder of a book downloaded to a picked folder is empty now (the files were moved)
-        if (!downloadItem.isInternalStorage) {
-          downloadItem.downloadItemParts.firstOrNull()?.destinationUri?.path?.let { File(it).parentFile?.delete() }
-        }
-
-        val jsobj =
-                JSObject().apply {
-                  put("libraryItemId", downloadItem.id)
-                  put("localFolderId", downloadItem.localFolder.id)
-
-                  downloadItemScanResult?.localLibraryItem?.let { localLibraryItem ->
-                    put(
-                            "localLibraryItem",
-                            JSObject(jacksonMapper.writeValueAsString(localLibraryItem))
-                    )
-                  }
-                  downloadItemScanResult?.localMediaProgress?.let { localMediaProgress ->
-                    put(
-                            "localMediaProgress",
-                            JSObject(jacksonMapper.writeValueAsString(localMediaProgress))
-                    )
-                  }
-                }
-
-        launch(Dispatchers.Main) {
-          clientEventEmitter.onDownloadItemComplete(jsobj)
-          downloadItemQueue.remove(downloadItem)
-          DeviceManager.dbManager.removeDownloadItem(downloadItem.id)
-          finishingItems.remove(downloadItem.id)
-        }
-      }
-    }
+  private companion object {
+    const val APP_MANAGED_DOWNLOAD_ID = -1L
+    const val MAX_SIMULTANEOUS_DOWNLOADS = 3
+    const val WATCH_INTERVAL_MS = 1_000L
+    const val STALL_TIMEOUT_MS = 60_000L
+    const val MAX_RETRIES = 5
+    const val MAX_AUTH_RETRIES = 2
+    const val PERSIST_INTERVAL_MS = 2_000L
+    const val MIN_FREE_SPACE_BYTES = 100L * 1024L * 1024L
+    const val UNKNOWN_PART_RESERVATION_BYTES = 100L * 1024L * 1024L
   }
 }

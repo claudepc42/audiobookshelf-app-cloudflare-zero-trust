@@ -40,7 +40,7 @@ class AbsDatabase : Plugin() {
     secureStorage = SecureStorage(mainActivity)
 
     DeviceManager.dbManager.cleanLocalMediaProgress()
-    DeviceManager.dbManager.cleanLocalLibraryItems()
+    DeviceManager.dbManager.cleanLocalLibraryItems(mainActivity)
     // Reads every log entry, so not on the main thread during startup
     kotlin.concurrent.thread(isDaemon = true) { DeviceManager.dbManager.cleanLogs() }
   }
