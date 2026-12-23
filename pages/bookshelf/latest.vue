@@ -9,7 +9,9 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 export default {
+  mixins: [savedPageRefresh],
   data() {
     return {
       recentEpisodes: [],
@@ -59,12 +61,20 @@ export default {
     async loadRecentEpisodes(page = 0) {
       this.loadedLibraryId = this.currentLibraryId
       this.processing = true
-      const episodePayload = await this.$nativeHttp.get(`/api/libraries/${this.currentLibraryId}/recent-episodes?limit=50&page=${page}`).catch((error) => {
+      const url = `/api/libraries/${this.currentLibraryId}/recent-episodes?limit=50&page=${page}`
+      // Only the list now on screen is kept up to date
+      this.stopWatchingFresh()
+      this.watchFresh(url, (fresh) => {
+        this.recentEpisodes = fresh.episodes || []
+        this.totalEpisodes = fresh.total
+      })
+      const episodePayload = await this.$nativeHttp.get(url).catch((error) => {
         console.error('Failed to get recent episodes', error)
         this.$toast.error('Failed to get recent episodes')
         return null
       })
       this.processing = false
+      if (!episodePayload) return
       console.log('Episodes', episodePayload)
       this.recentEpisodes = episodePayload.episodes || []
       this.totalEpisodes = episodePayload.total

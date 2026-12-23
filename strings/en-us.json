@@ -564,6 +564,7 @@
   "ToastRSSFeedCloseFailed": "Failed to close RSS feed",
   "ToastRSSFeedCloseSuccess": "RSS feed closed",
   "ToastShareStatsFailed": "Could not share your stats right now",
+  "ToastShowingSavedCopy": "Server not responding. Showing a saved copy.",
   "ToastStreamingNotAllowedOnCellular": "Streaming is not allowed on cellular data",
   "UnitMinutesShort": "{0}m",
   "UnitSecondsShort": "{0}s"

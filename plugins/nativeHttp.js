@@ -1,6 +1,8 @@
 import { CapacitorHttp, Capacitor } from '@capacitor/core'
 import { AbsCfZeroTrust } from './capacitor/AbsCfZeroTrust'
 import { AbsLogger } from './capacitor'
+import Vue from 'vue'
+import { createIdbStorage, createResponseCache, isCacheable } from '@/utils/responseCache'
 
 export default function ({ store, $db, $socket }, inject) {
   // Guards against concurrent 401s (e.g. a burst of background requests right after a cold
@@ -72,6 +74,25 @@ export default function ({ store, $db, $socket }, inject) {
     const err = new Error(typeof res.data === 'string' ? res.data : `HTTP ${res.status}`)
     err.status = res.status
     return err
+  }
+
+  // Shown when the server can't be reached and a saved copy is on screen; once a minute at most
+  let savedCopyNoticeAt = 0
+  const pageCache = createResponseCache({
+    storage: createIdbStorage(),
+    onSavedCopyUsed: () => {
+      if (Date.now() - savedCopyNoticeAt < 60000) return
+      savedCopyNoticeAt = Date.now()
+      AbsLogger.info({ tag: 'nativeHttp', message: 'No answer from the server, keeping the saved copy on screen' })
+      Vue.prototype.$toast?.info(Vue.prototype.$strings?.ToastShowingSavedCopy || 'Server not responding. Showing a saved copy.')
+    }
+  })
+
+  // Saved copies are only for the active server's own requests
+  const savedPageKey = (url) => {
+    const serverId = store.state.user.serverConnectionConfig?.id
+    const userId = store.state.user.user?.id
+    return serverId && userId && isCacheable(url) ? `${serverId}|${userId}|${url}` : null
   }
 
   const nativeHttp = {
@@ -630,9 +651,20 @@ export default function ({ store, $db, $socket }, inject) {
         if (left > 0) inFlightGets.set(key, left)
         else inFlightGets.delete(key)
       }
+      // Read before request(), which edits options
+      const cacheKey = options.serverConnectionConfig ? null : savedPageKey(url)
+
       const promise = this.request('GET', url, undefined, options)
       promise.then(done, done)
-      return promise
+      return cacheKey ? pageCache.fetch(cacheKey, promise) : promise
+    },
+    // get() may answer from the saved copy; this hands over the server's newer answer when it differs
+    watch(url, callback) {
+      const key = savedPageKey(url)
+      return key ? pageCache.watch(key, callback) : () => {}
+    },
+    removeSavedPages(serverConnectionConfigId) {
+      return pageCache.removeServer(serverConnectionConfigId)
     },
     post(url, data, options = {}) {
       return this.request('POST', url, data, options)

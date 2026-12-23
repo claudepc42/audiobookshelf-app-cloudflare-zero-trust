@@ -602,6 +602,7 @@ export default {
       if (value) {
         this.processing = true
         await this.$db.removeServerConnectionConfig(serverConfig.id)
+        await this.$nativeHttp.removeSavedPages(serverConfig.id)
         const updatedDeviceData = { ...this.deviceData }
         updatedDeviceData.serverConnectionConfigs = this.deviceData.serverConnectionConfigs.filter((scc) => scc.id != serverConfig.id)
         this.$store.commit('setDeviceData', updatedDeviceData)

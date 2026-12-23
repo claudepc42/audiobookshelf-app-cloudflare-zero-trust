@@ -236,6 +236,7 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem, AbsDownloader } from '@/plugins/capacitor'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
@@ -295,7 +296,7 @@ export default {
       savingFinishedAt: false
     }
   },
-  mixins: [cellularPermissionHelpers],
+  mixins: [cellularPermissionHelpers, savedPageRefresh],
   computed: {
     isIos() {
       return this.$platform === 'ios'
@@ -960,7 +961,13 @@ export default {
     },
     async loadServerLibraryItem() {
       console.log(`Fetching library item "${this.libraryItemId}" from server`)
-      const libraryItem = await this.$nativeHttp.get(`/api/items/${this.libraryItemId}?expanded=1&include=rssfeed`, { connectTimeout: 5000 }).catch((error) => {
+      const url = `/api/items/${this.libraryItemId}?expanded=1&include=rssfeed`
+      this.watchFresh(url, async (fresh) => {
+        const localLibraryItem = await this.$db.getLocalLibraryItemByLId(this.libraryItemId)
+        if (localLibraryItem) fresh.localLibraryItem = localLibraryItem
+        this.libraryItem = fresh
+      })
+      const libraryItem = await this.$nativeHttp.get(url, { connectTimeout: 5000 }).catch((error) => {
         console.error('Failed', error)
         return null
       })

@@ -53,6 +53,7 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import { Capacitor } from '@capacitor/core'
 import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem, AbsDownloader } from '@/plugins/capacitor'
@@ -116,7 +117,7 @@ export default {
       startingDownload: false
     }
   },
-  mixins: [cellularPermissionHelpers],
+  mixins: [cellularPermissionHelpers, savedPageRefresh],
   computed: {
     transformedDescription() {
       return this.parseDescription(this.description)
@@ -608,6 +609,17 @@ export default {
   },
   mounted() {
     this.$eventBus.$on('new-local-library-item', this.newLocalLibraryItem)
+    if (!this.$route.params.id.startsWith('local')) {
+      this.watchFresh(`/api/items/${this.$route.params.id}?expanded=1`, (fresh) => {
+        const episode = fresh.media.episodes.find((ep) => ep.id === this.$route.params.episode)
+        if (!episode) return
+        // Keep the downloaded copy that was attached when the page loaded
+        fresh.localLibraryItem = this.libraryItem.localLibraryItem
+        episode.localEpisode = this.episode.localEpisode
+        this.libraryItem = fresh
+        this.episode = episode
+      })
+    }
     this.bindTimeMarkerEvents()
   },
   beforeDestroy() {

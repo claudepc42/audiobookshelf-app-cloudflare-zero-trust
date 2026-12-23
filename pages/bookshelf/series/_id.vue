@@ -6,6 +6,7 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import { Dialog } from '@capacitor/dialog'
 import { AbsDownloader } from '@/plugins/capacitor'
 import cellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
@@ -36,7 +37,7 @@ export default {
       libraryIds: []
     }
   },
-  mixins: [cellularPermissionHelpers],
+  mixins: [cellularPermissionHelpers, savedPageRefresh],
   computed: {
     isIos() {
       return this.$platform === 'ios'
@@ -196,6 +197,10 @@ export default {
   },
   mounted() {
     this.$eventBus.$on('download-series-click', this.downloadSeriesClick)
+    this.watchFresh(`/api/series/${this.seriesId}`, (series) => {
+      this.series = series
+      this.$store.commit('globals/setSeries', series)
+    })
   },
   beforeDestroy() {
     this.$eventBus.$off('download-series-click', this.downloadSeriesClick)

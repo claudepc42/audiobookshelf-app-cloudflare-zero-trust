@@ -32,7 +32,19 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
+// Lookup matching local items and attach to collection items
+async function attachLocalItems(collection, db) {
+  if (!collection.books.length) return
+  const localLibraryItems = (await db.getLocalLibraryItems('book')) || []
+  collection.books.forEach((collectionItem) => {
+    const matchingLocalLibraryItem = localLibraryItems.find((lli) => lli.libraryItemId === collectionItem.id)
+    if (matchingLocalLibraryItem) collectionItem.localLibraryItem = matchingLocalLibraryItem
+  })
+}
+
 export default {
+  mixins: [savedPageRefresh],
   async asyncData({ store, params, app, redirect, route }) {
     if (!store.state.user.user) {
       return redirect(`/connect?redirect=${route.path}`)
@@ -47,17 +59,7 @@ export default {
       return redirect('/bookshelf')
     }
 
-    // Lookup matching local items and attach to collection items
-    if (collection.books.length) {
-      const localLibraryItems = (await app.$db.getLocalLibraryItems('book')) || []
-      if (localLibraryItems.length) {
-        collection.books.forEach((collectionItem) => {
-          const matchingLocalLibraryItem = localLibraryItems.find((lli) => lli.libraryItemId === collectionItem.id)
-          if (!matchingLocalLibraryItem) return
-          collectionItem.localLibraryItem = matchingLocalLibraryItem
-        })
-      }
-    }
+    await attachLocalItems(collection, app.$db)
 
     return {
       collection
@@ -146,6 +148,10 @@ export default {
   },
   mounted() {
     this.$eventBus.$on('library-changed', this.libraryChanged)
+    this.watchFresh(`/api/collections/${this.$route.params.id}`, async (collection) => {
+      await attachLocalItems(collection, this.$db)
+      this.collection = collection
+    })
   },
   beforeDestroy() {
     this.$eventBus.$off('library-changed', this.libraryChanged)

@@ -33,6 +33,9 @@ export const getters = {
   }
 }
 
+// Stops the previous watch for newer filter data (see watch() in plugins/nativeHttp.js)
+let stopWatchingLibrary = null
+
 export const actions = {
   fetch({ state, commit, dispatch, rootState }, libraryId) {
     if (!rootState.user || !rootState.user.user) {
@@ -40,8 +43,18 @@ export const actions = {
       return false
     }
 
+    const url = `/api/libraries/${libraryId}?include=filterdata`
+    stopWatchingLibrary?.()
+    stopWatchingLibrary = this.$nativeHttp.watch(url, (data) => {
+      if (state.currentLibraryId !== libraryId) return
+      commit('addUpdate', data.library)
+      commit('setLibraryIssues', data.issues || 0)
+      commit('setLibraryFilterData', data.filterdata)
+      commit('setNumUserPlaylists', data.numUserPlaylists || 0)
+    })
+
     return this.$nativeHttp
-      .get(`/api/libraries/${libraryId}?include=filterdata`)
+      .get(url)
       .then((data) => {
         const library = data.library
         const filterData = data.filterdata

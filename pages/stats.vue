@@ -68,7 +68,9 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 export default {
+  mixins: [savedPageRefresh],
   data() {
     return {
       listeningStats: null,
@@ -111,6 +113,7 @@ export default {
   },
   methods: {
     async init() {
+      this.watchFresh('/api/me/listening-stats', (stats) => (this.listeningStats = stats))
       this.listeningStats = await this.$nativeHttp.get(`/api/me/listening-stats`).catch((err) => {
         console.error('Failed to load listening sesions', err)
         return []
