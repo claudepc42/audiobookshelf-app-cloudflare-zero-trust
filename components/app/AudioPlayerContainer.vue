@@ -23,6 +23,8 @@ export default {
       serverPositionPrompt: { serverTime: 0, startTime: 0, serverUpdatedAt: 0, mediaProgress: null },
       // Session id whose server position was already compared this time the app was in front
       serverPositionCheckedFor: null,
+      // The downloaded item Play was just tapped on, and how old its saved position was (see localLastUpdateFor)
+      progressAtPlayTap: null,
       isReady: false,
       settingsLoaded: false,
       audioPlayerReady: false,
@@ -284,6 +286,8 @@ export default {
       console.log('Called playLibraryItem', libraryItemId)
       const preparePayload = { libraryItemId, episodeId, playWhenReady: startWhenReady, playbackRate }
       if (startTime !== undefined && startTime !== null) preparePayload.startTime = startTime
+      const savedProgress = isLocal ? this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId) : null
+      this.progressAtPlayTap = isLocal ? { localLibraryItemId: libraryItemId, localEpisodeId: episodeId || null, lastUpdate: savedProgress?.lastUpdate || 0, tappedAt: Date.now() } : null
       AbsAudioPlayer.prepareLibraryItem(preparePayload)
         .then((data) => {
           if (data.error) {
@@ -412,8 +416,7 @@ export default {
       this.serverPositionCheckedFor = session.id
 
       // Snapshot before playback autosaves bump the local last-update time
-      const localProgress = this.getLocalMediaProgressForCurrentSession()
-      const localLastUpdate = localProgress?.lastUpdate || 0
+      const localLastUpdate = this.localLastUpdateFor(session)
 
       const serverProgress = await this.getServerMediaProgressForCurrentSession()
       if (!serverProgress || this.currentPlaybackSession?.id !== session.id) return
@@ -445,6 +448,18 @@ export default {
       this.$refs.audioPlayer?.pause()
       this.serverPositionPrompt = { serverTime: serverProgress.currentTime || 0, startTime: phonePosition, serverUpdatedAt: serverProgress.lastUpdate || 0, mediaProgress: serverProgress }
       this.showServerPositionModal = true
+    },
+    /**
+     * How old this phone's own position is in the downloaded item that just started. Right after a tap on Play
+     * that is the position the player opened with. The saved one can already be newer: a sync may have replaced it
+     * with the server's in the meantime, and comparing with that would hide that the player is at the old spot.
+     */
+    localLastUpdateFor(session) {
+      const tap = this.progressAtPlayTap
+      this.progressAtPlayTap = null
+      const isSameItem = !!tap && tap.localLibraryItemId === session.localLibraryItem?.id && tap.localEpisodeId === (session.localEpisodeId || null)
+      if (isSameItem && Date.now() - tap.tappedAt < 60000) return tap.lastUpdate
+      return this.getLocalMediaProgressForCurrentSession()?.lastUpdate || 0
     },
     async useServerPosition() {
       this.showServerPositionModal = false

@@ -37,6 +37,9 @@ export default {
       showNhDevPanel: false,
       disconnectTime: 0,
       socketDisconnectedTime: 0,
+      syncLocalSessionsTimeout: null,
+      // Set when returning to the app: progress made on another device meanwhile may never have arrived
+      progressMayBeStale: false,
       timeLostFocus: 0,
       currentLang: null,
       cfSessionListener: null,
@@ -132,9 +135,7 @@ export default {
             var timeSinceDisconnect = Date.now() - this.disconnectTime
             if (timeSinceDisconnect > 5000) {
               console.log('[default] Time since disconnect was', timeSinceDisconnect, 'sync with server')
-              setTimeout(() => {
-                this.syncLocalSessions(false)
-              }, 4000)
+              this.scheduleSyncLocalSessions()
             }
           }
         } else {
@@ -158,6 +159,11 @@ export default {
             this.$eventBus.$emit('socket-reconnected')
           } else {
             console.log('[default] socket reconnected after ' + timeSinceDisconnect + 'ms')
+          }
+
+          if (timeSinceDisconnect > 30000 || this.progressMayBeStale) {
+            // Downloaded items play from local media progress so it needs to be updated even if they are not open in the player
+            this.scheduleSyncLocalSessions()
           }
         } else {
           console.log('[default] socket disconnected')
@@ -548,6 +554,17 @@ export default {
       this.$eventBus.$emit('library-changed')
       this.inittingLibraries = false
     },
+    /**
+     * Network and socket usually reconnect together, so wait and only sync once.
+     * The delay also keeps this from refreshing an expired token at the same time as requests made on reconnect.
+     */
+    scheduleSyncLocalSessions() {
+      clearTimeout(this.syncLocalSessionsTimeout)
+      this.syncLocalSessionsTimeout = setTimeout(() => {
+        this.progressMayBeStale = false
+        this.syncLocalSessions(false)
+      }, 4000)
+    },
     async syncLocalSessions(isFirstSync) {
       if (!this.user) {
         console.log('[default] No need to sync local sessions - not connected to server')
@@ -651,6 +668,11 @@ export default {
           if (this.$platform === 'android' || this.$platform === 'ios') {
             this.$db.resolveEndpoint().catch(() => {})
           }
+          // Android can freeze the app in the background. A socket that died back then is only noticed now, so it
+          // looks like a short drop and the 30 second check in the socketConnected watcher misses it. Sync now if
+          // the socket looks alive, otherwise the watcher does it once the socket has reconnected.
+          this.progressMayBeStale = true
+          if (this.socketConnected) this.scheduleSyncLocalSessions()
         }
         if (document.visibilityState === 'visible') {
           this.$eventBus.$emit('device-focus-update', true)
@@ -878,6 +900,7 @@ export default {
     }
   },
   beforeDestroy() {
+    clearTimeout(this.syncLocalSessionsTimeout)
     this.$eventBus.$off('change-lang', this.changeLanguage)
     this.$eventBus.$off('open-nh-dev-panel')
     document.removeEventListener('visibilitychange', this.visibilityChanged)
