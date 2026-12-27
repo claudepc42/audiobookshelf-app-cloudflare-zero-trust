@@ -31,7 +31,11 @@ export async function getAverageColorFromCoverUrl(vm, fullCoverUrl) {
   try {
     let resource = fullCoverUrl
 
-    if (Capacitor.isNativePlatform() && shouldFetchCoverViaNativeHttp(fullCoverUrl)) {
+    // The saved copy is already on the phone: sample that instead of downloading the cover again
+    const saved = await vm.$coverCache?.fallbackUrl(fullCoverUrl)
+    if (saved) {
+      resource = saved
+    } else if (Capacitor.isNativePlatform() && shouldFetchCoverViaNativeHttp(fullCoverUrl)) {
       const raw = await vm.$nativeHttp.get(fullCoverUrl, {
         responseType: 'blob',
         connectTimeout: 15000,

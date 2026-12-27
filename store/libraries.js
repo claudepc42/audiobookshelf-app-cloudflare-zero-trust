@@ -33,6 +33,9 @@ export const getters = {
   }
 }
 
+// Stops the previous watch for newer filter data (see watch() in plugins/nativeHttp.js)
+let stopWatchingLibrary = null
+
 export const actions = {
   fetch({ state, commit, dispatch, rootState }, libraryId) {
     if (!rootState.user || !rootState.user.user) {
@@ -40,8 +43,18 @@ export const actions = {
       return false
     }
 
+    const url = `/api/libraries/${libraryId}?include=filterdata`
+    stopWatchingLibrary?.()
+    stopWatchingLibrary = this.$nativeHttp.watch(url, (data) => {
+      if (state.currentLibraryId !== libraryId) return
+      commit('addUpdate', data.library)
+      commit('setLibraryIssues', data.issues || 0)
+      commit('setLibraryFilterData', data.filterdata)
+      commit('setNumUserPlaylists', data.numUserPlaylists || 0)
+    })
+
     return this.$nativeHttp
-      .get(`/api/libraries/${libraryId}?include=filterdata`)
+      .get(url)
       .then((data) => {
         const library = data.library
         const filterData = data.filterdata
@@ -89,11 +102,19 @@ export const actions = {
 
         commit('set', libraries)
         commit('setLastLoad', Date.now())
+
+        const serverId = rootState.user.serverConnectionConfig?.id
+        const userId = rootState.user.user?.id
+        if (serverId && userId) this.$localStore.setCachedLibraries(serverId, userId, libraries)
+
         return true
       })
       .catch((error) => {
         console.error('Failed', error)
-        commit('set', [])
+        // Don't wipe out a previously-loaded (or cache-hydrated) libraries
+        // list just because this particular refresh failed — e.g. offline —
+        // that would blank the bookshelf instead of leaving it showing what
+        // it already had.
         return false
       })
   },

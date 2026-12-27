@@ -20,12 +20,12 @@ class Database {
           debugPrint(error)
       }
     }
-    
+
     public func setServerConnectionConfig(config: ServerConnectionConfig) {
         let config = config
         let realm = try! Realm()
         let existing: ServerConnectionConfig? = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: config.id)
-        
+
         if let existing = existing {
             do {
                 try existing.update {
@@ -41,19 +41,19 @@ class Database {
                 AbsLogger.error("setServerConn", message: "failed to update server config")
                 debugPrint(error)
             }
-            
+
             setLastActiveConfigIndex(index: existing.index)
         } else {
             if config.index == 0 {
                 let lastConfig: ServerConnectionConfig? = realm.objects(ServerConnectionConfig.self).last
-                
+
                 if lastConfig != nil {
                     config.index = lastConfig!.index + 1
                 } else {
                     config.index = 1
                 }
             }
-            
+
             do {
                 try realm.write {
                     realm.add(config)
@@ -62,7 +62,7 @@ class Database {
                 AbsLogger.error(message: "failed to save server config")
                 debugPrint(exception)
             }
-            
+
             setLastActiveConfigIndex(index: config.index)
         }
     }
@@ -79,11 +79,11 @@ class Database {
             debugPrint("Failed to update server connection config token: \(error)")
         }
     }
-    
+
     public func deleteServerConnectionConfig(id: String) {
         let realm = try! Realm()
         let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id)
-        
+
         do {
             try realm.write {
                 if config != nil {
@@ -95,7 +95,7 @@ class Database {
             debugPrint(exception)
         }
     }
-    
+
     public func getServerConnectionConfigs() -> [ServerConnectionConfig] {
         let realm = try! Realm()
         return Array(realm.objects(ServerConnectionConfig.self))
@@ -140,18 +140,18 @@ class Database {
     public func setLastActiveConfigIndexToNil() {
         setLastActiveConfigIndex(index: nil)
     }
-    
+
     private func setLastActiveConfigIndex(index: Int?) {
         let realm = try! Realm()
         do {
             try realm.write {
                 let existing = realm.objects(ServerConnectionConfigActiveIndex.self).last
-                
+
                 if ( existing?.index != index ) {
                     if let existing = existing {
                         realm.delete(existing)
                     }
-                    
+
                     let activeConfig = ServerConnectionConfigActiveIndex()
                     activeConfig.index = index
                     realm.add(activeConfig)
@@ -162,12 +162,12 @@ class Database {
             debugPrint(exception)
         }
     }
-    
+
     public func getLastActiveConfigIndex() -> Int? {
         let realm = try! Realm()
         return realm.objects(ServerConnectionConfigActiveIndex.self).first?.index ?? nil
     }
-    
+
     public func setDeviceSettings(deviceSettings: DeviceSettings) {
         let realm = try! Realm()
         let existing = realm.objects(DeviceSettings.self)
@@ -181,7 +181,7 @@ class Database {
             AbsLogger.error(message: "failed to save device settings")
         }
     }
-    
+
     public func getLocalLibraryItems(mediaType: MediaType? = nil) -> [LocalLibraryItem] {
         do {
             let realm = try Realm()
@@ -191,7 +191,7 @@ class Database {
             return []
         }
     }
-    
+
     public func getLocalLibraryItem(byServerLibraryItemId: String) -> LocalLibraryItem? {
         do {
             let realm = try Realm()
@@ -201,7 +201,7 @@ class Database {
             return nil
         }
     }
-    
+
     public func getLocalLibraryItem(localLibraryItemId: String) -> LocalLibraryItem? {
         do {
             let realm = try Realm()
@@ -211,12 +211,12 @@ class Database {
             return nil
         }
     }
-    
+
     public func saveLocalLibraryItem(localLibraryItem: LocalLibraryItem) throws {
         let realm = try Realm()
         try realm.write { realm.add(localLibraryItem, update: .modified) }
     }
-    
+
     public func getLocalFile(localFileId: String) -> LocalFile? {
         do {
             let realm = try Realm()
@@ -226,7 +226,7 @@ class Database {
             return nil
         }
     }
-    
+
     public func getDownloadItem(downloadItemId: String) -> DownloadItem? {
         do {
             let realm = try Realm()
@@ -236,7 +236,7 @@ class Database {
             return nil
         }
     }
-    
+
     public func getDownloadItem(libraryItemId: String) -> DownloadItem? {
         do {
             let realm = try Realm()
@@ -246,7 +246,7 @@ class Database {
             return nil
         }
     }
-    
+
     public func getDownloadItem(downloadItemPartId: String) -> DownloadItem? {
         do {
             let realm = try Realm()
@@ -256,17 +256,17 @@ class Database {
             return nil
         }
     }
-    
+
     public func saveDownloadItem(_ downloadItem: DownloadItem) throws {
         let realm = try Realm()
         return try realm.write { realm.add(downloadItem, update: .modified) }
     }
-    
+
     public func getDeviceSettings() -> DeviceSettings {
         let realm = try! Realm()
         return realm.objects(DeviceSettings.self).first ?? getDefaultDeviceSettings()
     }
-    
+
     public func getAllLocalMediaProgress() -> [LocalMediaProgress] {
         do {
             let realm = try Realm()
@@ -276,7 +276,7 @@ class Database {
             return []
         }
     }
-    
+
     // For books this will just be the localLibraryItemId for podcast episodes this will be "{localLibraryItemId}-{episodeId}"
     public func getLocalMediaProgress(localMediaProgressId: String) -> LocalMediaProgress? {
         do {
@@ -287,7 +287,7 @@ class Database {
             return nil
         }
     }
-    
+
     public func removeLocalMediaProgress(localMediaProgressId: String) throws {
         let realm = try Realm()
         try realm.write {
@@ -295,7 +295,7 @@ class Database {
             realm.delete(progress!)
         }
     }
-    
+
     public func getAllPlaybackSessions() -> [PlaybackSession] {
         do {
             let realm = try Realm()
@@ -305,7 +305,7 @@ class Database {
             return []
         }
     }
-    
+
     public func getPlaybackSession(id: String) -> PlaybackSession? {
         do {
             let realm = try Realm()
@@ -316,12 +316,12 @@ class Database {
             return nil
         }
     }
-    
+
     public func saveLog(_ log: LogEntry) throws {
         let realm = try Realm()
         return try realm.write { realm.add(log) }
     }
-    
+
     public func getAllLogs() -> [LogEntry] {
         do {
             let realm = try Realm()
@@ -331,7 +331,7 @@ class Database {
             return []
         }
     }
-    
+
     public func clearLogs() throws {
         do {
             let realm = try! Realm()
@@ -345,25 +345,13 @@ class Database {
             throw error
         }
     }
-    
+
     private func cleanExpiredLogs() throws {
         let realm = try Realm()
         let numberOfHoursToKeep = 48
-        let keepLogCutoff = Date().addingTimeInterval(TimeInterval(-1 * numberOfHoursToKeep * 3600))
-        
-        let allLogs = getAllLogs()
-        var logsRemoved = 0
-        try? realm.write {
-            allLogs.forEach { log in
-                if log.timestamp < Int(keepLogCutoff.timeIntervalSince1970) {
-                    realm.delete(log)
-                    logsRemoved += 1
-                }
-            }
-        }
-        
-        if logsRemoved > 0 {
-            AbsLogger.info(message: "cleanLogs: Removed \(logsRemoved) logs older than \(numberOfHoursToKeep) hours")
+        let keepLogCutoffMs = Int(Date().addingTimeInterval(TimeInterval(-1 * numberOfHoursToKeep * 3600)).timeIntervalSince1970 * 1000)
+        try realm.write {
+            realm.delete(realm.objects(LogEntry.self).filter("timestamp < %@", keepLogCutoffMs))
         }
     }
 }

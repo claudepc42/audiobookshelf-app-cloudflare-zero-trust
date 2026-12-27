@@ -91,7 +91,7 @@
           <!-- NH source: community ratings widget, anchored directly under the Play/Read
                row (book-details.js nhRtMaintain(), lines 1243-1292). Renders nothing if
                the server has no NanoHive backend behind it. -->
-          <nh-ratings-widget v-if="nhThemeActive && !isPodcast && serverLibraryItemId" :item-key="serverLibraryItemId" />
+          <nh-ratings-widget v-if="nhThemeActive && !isPodcast && serverLibraryItemId && nhRatingsEnabledHere" :item-key="serverLibraryItemId" />
         </div>
 
         <div v-if="downloadItem" class="py-3">
@@ -178,7 +178,7 @@
         <div v-if="nhThemeActive && !isPodcast && (startedAtDisplay || userProgressFinishedAt)" id="nh-bd-dates">
           <div v-if="startedAtDisplay" class="nh-bd-dt">
             <span class="nh-bd-dt-l">Started</span>
-            <span v-if="!datesBackendReady" class="nh-bd-dt-v">{{ $formatDate(startedAtDisplay) }}</span>
+            <span v-if="!datesBackendReady || !nhServerOn" class="nh-bd-dt-v">{{ $formatDate(startedAtDisplay) }}</span>
             <span v-else class="nh-date-wrap">
               <input type="date" class="nh-bd-dt-inp" :class="{ 'nh-bd-dt-saving': savingStartedAt }" :value="isoDate(startedAtDisplay)" @change="onStartedAtChange" />
               <span class="nh-date-ico" />
@@ -196,7 +196,7 @@
         <!-- NH source: nhReportLink() (book-details.js:886-913) — fallback standalone
              link form (NH's preferred form injects into the 3-dot menu; not attempted
              here since it targets ABS's own web-client menu markup, not this app's). -->
-        <button v-if="nhThemeActive && !isPodcast && serverLibraryItemId" id="nh-rp-link" type="button" @click="showReportModal = true">
+        <button v-if="nhThemeActive && nhServerOn && !isPodcast && serverLibraryItemId" id="nh-rp-link" type="button" @click="showReportModal = true">
           <span class="material-symbols">flag</span>
           {{ reportStrings.menu }}
         </button>
@@ -236,12 +236,12 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem, AbsDownloader } from '@/plugins/capacitor'
-import { AbsCfZeroTrust } from '@/plugins/capacitor/AbsCfZeroTrust'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import cellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
-import { NH_BOOK_SITES, NH_BOOK_SITE_LOGOS, nhReportStrings } from '@/store/index'
+import { NH_BOOK_SITES, NH_BOOK_SITE_LOGOS, nhReportStrings, nhRatingsLibOn } from '@/store/index'
 
 export default {
   async asyncData({ store, params, redirect, app, query }) {
@@ -296,7 +296,7 @@ export default {
       savingFinishedAt: false
     }
   },
-  mixins: [cellularPermissionHelpers],
+  mixins: [cellularPermissionHelpers, savedPageRefresh],
   computed: {
     isIos() {
       return this.$platform === 'ios'
@@ -397,6 +397,19 @@ export default {
     },
     publishedYear() {
       return this.mediaMetadata.publishedYear
+    },
+    // The ratings switch, the admin's lock (which forces showRatings off) and the library's own
+    // setting, same as every other ratings surface
+    nhRatingsEnabledHere() {
+      const s = this.$store.state.nhSettings
+      if (!this.$store.getters.nhServerFeaturesOn) return false
+      if (s.showRatings === false) return false
+      const library = this.$store.state.libraries.libraries.find((l) => l.id === this.libraryItem?.libraryId)
+      return nhRatingsLibOn(s.ratingLibs, library)
+    },
+    // False when this server has no NanoHive backend, or the user turned the server features off
+    nhServerOn() {
+      return this.$store.getters.nhServerFeaturesOn
     },
     nhThemeActive() {
       return this.$store.state.nhThemeActive
@@ -632,7 +645,7 @@ export default {
     // doubles as the "is the NH backend even there" check that gates whether the
     // started-date field renders as an editable <input> at all.
     async fetchStartedDate() {
-      if (!this.nhThemeActive || this.isPodcast || !this.serverLibraryItemId) return
+      if (!this.nhThemeActive || !this.nhServerOn || this.isPodcast || !this.serverLibraryItemId) return
       try {
         const res = await this.$nativeHttp.get('/_nh/api/dates')
         this.datesBackendReady = true
@@ -863,33 +876,10 @@ export default {
       }
     },
     async startDownload(localFolder = null) {
-      const serverConfig = this.$store.state.user.serverConnectionConfig
-      if ((this.$platform === 'android' || this.$platform === 'ios') && serverConfig?.isSsoAuth) {
-        try {
-          const probeResult = await AbsCfZeroTrust.probeCfChallenge({
-            serverAddress: serverConfig.address,
-            cookies: serverConfig.customHeaders?.Cookie || ''
-          })
-          if (probeResult?.isCfProtected && !probeResult?.cookiesValid) {
-            try {
-              const result = await AbsCfZeroTrust.openCfWebView({ serverAddress: serverConfig.address })
-              if (result?.cookieHeader) {
-                const updatedConfig = { ...serverConfig, customHeaders: { Cookie: result.cookieHeader }, isSsoAuth: true }
-                const savedConfig = await this.$db.setServerConnectionConfig(updatedConfig)
-                this.$store.commit('user/setServerConnectionConfig', savedConfig || updatedConfig)
-              } else {
-                this.$toast.error('Cloudflare authentication required to download')
-                return
-              }
-            } catch (e) {
-              if (e?.message !== 'cancelled') this.$toast.error('Cloudflare authentication failed')
-              return
-            }
-          }
-        } catch (e) {
-          // probe failed — proceed with download anyway
-        }
-      }
+      // Renews a stale Cloudflare session first. A failed check just lets the download try anyway.
+      const cf = await this.$nativeHttp.ensureCfSession(this.$store.state.user.serverConnectionConfig)
+      if (cf.status === 'failed') this.$toast.error(this.$strings.ToastCloudflareAuthRequiredToDownload)
+      if (cf.status === 'failed' || cf.status === 'cancelled') return
 
       const payload = {
         libraryItemId: this.libraryItemId
@@ -971,7 +961,13 @@ export default {
     },
     async loadServerLibraryItem() {
       console.log(`Fetching library item "${this.libraryItemId}" from server`)
-      const libraryItem = await this.$nativeHttp.get(`/api/items/${this.libraryItemId}?expanded=1&include=rssfeed`, { connectTimeout: 5000 }).catch((error) => {
+      const url = `/api/items/${this.libraryItemId}?expanded=1&include=rssfeed`
+      this.watchFresh(url, async (fresh) => {
+        const localLibraryItem = await this.$db.getLocalLibraryItemByLId(this.libraryItemId)
+        if (localLibraryItem) fresh.localLibraryItem = localLibraryItem
+        this.libraryItem = fresh
+      })
+      const libraryItem = await this.$nativeHttp.get(url, { connectTimeout: 5000 }).catch((error) => {
         console.error('Failed', error)
         return null
       })
@@ -983,6 +979,10 @@ export default {
           libraryItem.localLibraryItem = localLibraryItem
         }
         this.libraryItem = libraryItem
+      } else if (this.libraryItem) {
+        // Already showing the local copy (see mounted()) -- the live refresh
+        // just didn't land this time (e.g. offline). Keep what's on screen
+        // instead of bouncing the user out to the bookshelf.
       } else if (this.$route.query.localLibraryItemId) {
         // Failed to get server library item but is local library item so redirect
         return this.$router.replace(`/item/${this.$route.query.localLibraryItemId}?noredirect=1`)
@@ -994,6 +994,15 @@ export default {
   },
   async mounted() {
     if (!this.libraryItem) {
+      // Show the local copy immediately if one exists, so the page (and Play)
+      // doesn't sit waiting on a live server round trip first -- this is the
+      // same shape the page already renders natively for /item/local_xxx.
+      // loadServerLibraryItem() below still runs to pick up authoritative
+      // server-side state and will overwrite this once/if it lands.
+      const localLibraryItem = await this.$db.getLocalLibraryItemByLId(this.libraryItemId)
+      if (localLibraryItem) {
+        this.libraryItem = localLibraryItem
+      }
       await this.loadServerLibraryItem()
     }
     this.init()

@@ -32,7 +32,31 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
+async function attachLocalItems(playlist, db) {
+  // Lookup matching local items & episodes and attach to playlist items
+  if (playlist.items.length) {
+    const localLibraryItems = (await db.getLocalLibraryItems(playlist.items[0].libraryItem.mediaType)) || []
+    if (localLibraryItems.length) {
+      playlist.items.forEach((playlistItem) => {
+        const matchingLocalLibraryItem = localLibraryItems.find((lli) => lli.libraryItemId === playlistItem.libraryItemId)
+        if (!matchingLocalLibraryItem) return
+        if (playlistItem.episode) {
+          const matchingLocalEpisode = matchingLocalLibraryItem.media.episodes?.find((lep) => lep.serverEpisodeId === playlistItem.episodeId)
+          if (matchingLocalEpisode) {
+            playlistItem.localLibraryItem = matchingLocalLibraryItem
+            playlistItem.localEpisode = matchingLocalEpisode
+          }
+        } else {
+          playlistItem.localLibraryItem = matchingLocalLibraryItem
+        }
+      })
+    }
+  }
+}
+
 export default {
+  mixins: [savedPageRefresh],
   async asyncData({ store, params, app, redirect, route }) {
     if (!store.state.user.user) {
       return redirect(`/connect?redirect=${route.path}`)
@@ -47,25 +71,7 @@ export default {
       return redirect('/bookshelf/playlists')
     }
 
-    // Lookup matching local items & episodes and attach to playlist items
-    if (playlist.items.length) {
-      const localLibraryItems = (await app.$db.getLocalLibraryItems(playlist.items[0].libraryItem.mediaType)) || []
-      if (localLibraryItems.length) {
-        playlist.items.forEach((playlistItem) => {
-          const matchingLocalLibraryItem = localLibraryItems.find((lli) => lli.libraryItemId === playlistItem.libraryItemId)
-          if (!matchingLocalLibraryItem) return
-          if (playlistItem.episode) {
-            const matchingLocalEpisode = matchingLocalLibraryItem.media.episodes?.find((lep) => lep.serverEpisodeId === playlistItem.episodeId)
-            if (matchingLocalEpisode) {
-              playlistItem.localLibraryItem = matchingLocalLibraryItem
-              playlistItem.localEpisode = matchingLocalEpisode
-            }
-          } else {
-            playlistItem.localLibraryItem = matchingLocalLibraryItem
-          }
-        })
-      }
-    }
+    await attachLocalItems(playlist, app.$db)
 
     return {
       playlist
@@ -162,13 +168,24 @@ export default {
       if (this.playlist.id === playlist.id) {
         this.$router.replace('/bookshelf/playlists')
       }
+    },
+    libraryChanged() {
+      // Playlist contents are shown in the context of the selected library, so leave this page
+      // when the library changes rather than showing stale items
+      this.$router.replace('/bookshelf/playlists')
     }
   },
   mounted() {
+    this.$eventBus.$on('library-changed', this.libraryChanged)
     this.$socket.$on('playlist_updated', this.playlistUpdated)
     this.$socket.$on('playlist_removed', this.playlistRemoved)
+    this.watchFresh(`/api/playlists/${this.$route.params.id}`, async (playlist) => {
+      await attachLocalItems(playlist, this.$db)
+      this.playlist = playlist
+    })
   },
   beforeDestroy() {
+    this.$eventBus.$off('library-changed', this.libraryChanged)
     this.$socket.$off('playlist_updated', this.playlistUpdated)
     this.$socket.$off('playlist_removed', this.playlistRemoved)
   }

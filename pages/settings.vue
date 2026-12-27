@@ -40,6 +40,16 @@
         <ui-text-input :value="themeOption" readonly append-icon="expand_more" style="max-width: 200px" />
       </div>
     </div>
+    <!-- Home-screen icon: Android only (the launcher entry is an activity-alias, see AbsLauncherIcon.kt) -->
+    <div v-if="isAndroid" class="py-3">
+      <p class="mb-2">{{ $strings.LabelAppIcon }}</p>
+      <div class="grid grid-cols-5 gap-1">
+        <button v-for="icon in launcherIconItems" :key="icon.value" type="button" class="flex flex-col items-center rounded-lg py-2 px-0.5 border-2 min-w-0" :class="launcherIcon === icon.value ? 'border-yellow-400 bg-bg-hover/50' : 'border-transparent'" :aria-pressed="launcherIcon === icon.value" @click.stop="setLauncherIcon(icon.value)">
+          <img :src="`/launcher-icons/${icon.value}.png`" :alt="icon.text" class="w-11 h-11 rounded-full" />
+          <span class="text-xs mt-1 text-center leading-tight" :class="launcherIcon === icon.value ? 'text-fg' : 'text-fg-muted'">{{ icon.text }}</span>
+        </button>
+      </div>
+    </div>
 
     <!-- Playback settings -->
     <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">{{ $strings.HeaderPlaybackSettings }}</p>
@@ -206,6 +216,7 @@
 <script>
 import { Dialog } from '@capacitor/dialog'
 import jumpLabelMixin from '@/mixins/jumpLabel'
+import { AbsLauncherIcon, LAUNCHER_ICONS } from '@/plugins/capacitor/AbsLauncherIcon'
 
 export default {
   mixins: [jumpLabelMixin],
@@ -214,6 +225,7 @@ export default {
       loading: false,
       deviceData: null,
       cfztUpdateChecksEnabled: true,
+      launcherIcon: 'default',
       showMoreMenuDialog: false,
       showSleepTimerLengthModal: false,
       showAutoSleepTimerRewindLengthModal: false,
@@ -373,6 +385,12 @@ export default {
     isiOS() {
       return this.$platform === 'ios'
     },
+    isAndroid() {
+      return this.$platform === 'android'
+    },
+    launcherIconItems() {
+      return LAUNCHER_ICONS.map((icon) => ({ text: this.$strings[icon.label], value: icon.id }))
+    },
     nhThemeActive() {
       return this.$store.state.nhThemeActive
     },
@@ -505,6 +523,19 @@ export default {
     showThemeOptions() {
       this.moreMenuSetting = 'theme'
       this.showMoreMenuDialog = true
+    },
+    async setLauncherIcon(id) {
+      if (id === this.launcherIcon) return
+      const previous = this.launcherIcon
+      this.launcherIcon = id
+      try {
+        await AbsLauncherIcon.setIcon({ id })
+        this.$toast.success(this.$strings.ToastAppIconChanged)
+      } catch (error) {
+        console.error('[settings] setLauncherIcon failed', error)
+        this.launcherIcon = previous
+        this.$toast.error(this.$strings.ToastAppIconFailed)
+      }
     },
     showJumpForwardOptions() {
       this.moreMenuSetting = 'jumpForward'
@@ -701,6 +732,9 @@ export default {
     async init() {
       this.loading = true
       this.theme = (await this.$localStore.getTheme()) || 'dark'
+      if (this.isAndroid) {
+        this.launcherIcon = (await AbsLauncherIcon.getIcon().catch(() => null))?.id || 'default'
+      }
       this.deviceData = await this.$db.getDeviceData()
       this.$store.commit('setDeviceData', this.deviceData)
       this.setDeviceSettings()

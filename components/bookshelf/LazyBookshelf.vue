@@ -16,6 +16,7 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import bookshelfCardsHelpers from '@/mixins/bookshelfCardsHelpers'
 
 export default {
@@ -23,7 +24,7 @@ export default {
     page: String,
     seriesId: String
   },
-  mixins: [bookshelfCardsHelpers],
+  mixins: [bookshelfCardsHelpers, savedPageRefresh],
   data() {
     return {
       routeFullPath: null,
@@ -174,6 +175,31 @@ export default {
         mobileFilterBy: 'all'
       })
     },
+    // Puts a fetched page of results into the entity list (and the cards already mounted for it)
+    applyPayload(payload, startIndex) {
+      if (!this.initialized) {
+        this.initialized = true
+        this.totalEntities = payload.total
+        this.totalShelves = Math.ceil(this.totalEntities / this.entitiesPerShelf)
+        this.entities = new Array(this.totalEntities)
+        this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
+      }
+
+      for (let i = 0; i < payload.results.length; i++) {
+        const index = i + startIndex
+        this.entities[index] = payload.results[i]
+        if (this.entityComponentRefs[index]) {
+          this.entityComponentRefs[index].setEntity(this.entities[index])
+
+          if (this.isBookEntity) {
+            const localLibraryItem = this.localLibraryItems.find((lli) => lli.libraryItemId == this.entities[index].id)
+            if (localLibraryItem) {
+              this.entityComponentRefs[index].setLocalLibraryItem(localLibraryItem)
+            }
+          }
+        }
+      }
+    },
     async fetchEntities(page) {
       const startIndex = page * this.booksPerFetch
 
@@ -187,7 +213,9 @@ export default {
       const sfQueryString = this.currentSFQueryString ? this.currentSFQueryString + '&' : ''
       const fullQueryString = `?${sfQueryString}limit=${this.booksPerFetch}&page=${page}&minified=1&include=rssfeed,numEpisodesIncomplete`
 
-      const payload = await this.$nativeHttp.get(`/api/libraries/${this.currentLibraryId}/${entityPath}${fullQueryString}`).catch((error) => {
+      const path = `/api/libraries/${this.currentLibraryId}/${entityPath}${fullQueryString}`
+
+      const payload = await this.$nativeHttp.get(path).catch((error) => {
         console.error('failed to fetch books', error)
         return null
       })
@@ -200,28 +228,13 @@ export default {
       }
       if (payload && payload.results) {
         console.log('Received payload', payload)
-        if (!this.initialized) {
-          this.initialized = true
-          this.totalEntities = payload.total
-          this.totalShelves = Math.ceil(this.totalEntities / this.entitiesPerShelf)
-          this.entities = new Array(this.totalEntities)
-          this.$eventBus.$emit('bookshelf-total-entities', this.totalEntities)
-        }
-
-        for (let i = 0; i < payload.results.length; i++) {
-          const index = i + startIndex
-          this.entities[index] = payload.results[i]
-          if (this.entityComponentRefs[index]) {
-            this.entityComponentRefs[index].setEntity(this.entities[index])
-
-            if (this.isBookEntity) {
-              const localLibraryItem = this.localLibraryItems.find((lli) => lli.libraryItemId == this.entities[index].id)
-              if (localLibraryItem) {
-                this.entityComponentRefs[index].setLocalLibraryItem(localLibraryItem)
-              }
-            }
-          }
-        }
+        this.applyPayload(payload, startIndex)
+        this.watchFresh(path, (fresh) => {
+          if (!fresh?.results) return
+          // A changed total means items were added or removed, so the list is rebuilt
+          if (fresh.total !== this.totalEntities) this.resetEntities()
+          else this.applyPayload(fresh, startIndex)
+        })
       }
     },
     async loadPage(page) {
@@ -295,6 +308,7 @@ export default {
         this.pendingReset = true
         return
       }
+      this.stopWatchingFresh()
       this.destroyEntityComponents()
       this.entityIndexesMounted = []
       this.entityComponentRefs = {}

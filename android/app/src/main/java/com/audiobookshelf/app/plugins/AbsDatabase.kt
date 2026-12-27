@@ -40,8 +40,9 @@ class AbsDatabase : Plugin() {
     secureStorage = SecureStorage(mainActivity)
 
     DeviceManager.dbManager.cleanLocalMediaProgress()
-    DeviceManager.dbManager.cleanLocalLibraryItems()
-    DeviceManager.dbManager.cleanLogs()
+    DeviceManager.dbManager.cleanLocalLibraryItems(mainActivity)
+    // Reads every log entry, so not on the main thread during startup
+    kotlin.concurrent.thread(isDaemon = true) { DeviceManager.dbManager.cleanLogs() }
   }
 
   @PluginMethod
@@ -190,8 +191,35 @@ class AbsDatabase : Plugin() {
       }
 
       DeviceManager.serverConnectionConfig = serverConnectionConfig
-      com.audiobookshelf.app.device.EndpointResolver.resolve(DeviceManager.serverConnectionConfig)
       call.resolve(JSObject(jacksonMapper.writeValueAsString(DeviceManager.serverConnectionConfig)))
+      // After answering: a token refresh saves the config too, and shouldn't wait on a LAN probe.
+      // Only a new server or a changed address needs one; native requests use the primary until it's done.
+      if (com.audiobookshelf.app.device.EndpointResolver.needsResolve(DeviceManager.serverConnectionConfig)) {
+        com.audiobookshelf.app.device.EndpointResolver.resolve(DeviceManager.serverConnectionConfig)
+      }
+    }
+  }
+
+  @PluginMethod
+  fun setServerLocalAddress(call: PluginCall) {
+    val serverConnectionConfigId = call.getString("serverConnectionConfigId") ?: return call.reject("serverConnectionConfigId is required")
+    val localAddress = call.getString("localAddress")?.trim()?.ifEmpty { null }
+
+    GlobalScope.launch(Dispatchers.IO) {
+      val config = DeviceManager.deviceData.serverConnectionConfigs.find { it.id == serverConnectionConfigId }
+      if (config == null) {
+        call.reject("Server connection config not found")
+        return@launch
+      }
+      if (config.localAddress != localAddress) {
+        config.localAddress = localAddress
+        DeviceManager.dbManager.saveDeviceData(DeviceManager.deviceData)
+        // Re-check the route if this is the server in use
+        if (DeviceManager.serverConnectionConfig?.id == serverConnectionConfigId) {
+          com.audiobookshelf.app.device.EndpointResolver.resolve(config)
+        }
+      }
+      call.resolve()
     }
   }
 
@@ -201,6 +229,24 @@ class AbsDatabase : Plugin() {
       com.audiobookshelf.app.device.EndpointResolver.resolve(DeviceManager.serverConnectionConfig)
       call.resolve()
     }
+  }
+
+  /**
+   * Which route native requests are using, for the top-bar icons: whether the LAN address is the one in
+   * use, and how long ago a request last went out on each route (-1 = not this run).
+   */
+  @PluginMethod
+  fun getRouteStatus(call: PluginCall) {
+    val config = DeviceManager.serverConnectionConfig
+    val now = System.currentTimeMillis()
+    val primaryAt = com.audiobookshelf.app.device.EndpointResolver.lastPrimaryUseAt
+    val lanAt = com.audiobookshelf.app.device.EndpointResolver.lastLanUseAt
+    val result = JSObject()
+    result.put("lanConfigured", !config?.localAddress.isNullOrEmpty())
+    result.put("usingLan", com.audiobookshelf.app.device.EndpointResolver.isUsingLan(config))
+    result.put("primaryUsedMsAgo", if (primaryAt == 0L) -1L else now - primaryAt)
+    result.put("lanUsedMsAgo", if (lanAt == 0L) -1L else now - lanAt)
+    call.resolve(result)
   }
 
   @PluginMethod
@@ -226,6 +272,7 @@ class AbsDatabase : Plugin() {
       DeviceManager.dbManager.saveDeviceData(DeviceManager.deviceData)
       if (DeviceManager.serverConnectionConfig?.id == serverConnectionConfigId) {
         DeviceManager.serverConnectionConfig = null
+        DeviceManager.clearLastPlaybackSession(context)
       }
       call.resolve()
     }
@@ -273,6 +320,8 @@ class AbsDatabase : Plugin() {
       DeviceManager.serverConnectionConfig = null
       DeviceManager.deviceData.lastServerConnectionConfigId = null
       DeviceManager.dbManager.saveDeviceData(DeviceManager.deviceData)
+      // The widgets would otherwise keep showing the signed-out user's last book
+      DeviceManager.clearLastPlaybackSession(context)
       call.resolve()
     }
   }
@@ -350,33 +399,14 @@ class AbsDatabase : Plugin() {
     val localLibraryItemId = call.getString("localLibraryItemId", "").toString()
     var localEpisodeId:String? = call.getString("localEpisodeId", "").toString()
     if (localEpisodeId.isNullOrEmpty()) localEpisodeId = null
-    var localMediaProgressId = call.getString("localMediaProgressId") ?: ""
+    val localMediaProgressId = call.getString("localMediaProgressId") ?: ""
 
     val mediaProgress =  jacksonMapper.readValue<MediaProgress>(serverMediaProgress)
 
     if (localMediaProgressId == "") {
       val localLibraryItem = DeviceManager.dbManager.getLocalLibraryItem(localLibraryItemId)
       if (localLibraryItem != null) {
-        localMediaProgressId = if (localEpisodeId.isNullOrEmpty()) localLibraryItemId else "$localLibraryItemId-$localEpisodeId"
-
-        val localMediaProgress = LocalMediaProgress(
-          id = localMediaProgressId,
-          localLibraryItemId = localLibraryItemId,
-          localEpisodeId = localEpisodeId,
-          duration = mediaProgress.duration,
-          progress = mediaProgress.progress,
-          currentTime = mediaProgress.currentTime,
-          isFinished = mediaProgress.isFinished,
-          ebookLocation = mediaProgress.ebookLocation,
-          ebookProgress = mediaProgress.ebookProgress,
-          lastUpdate = mediaProgress.lastUpdate,
-          startedAt = mediaProgress.startedAt,
-          finishedAt = mediaProgress.finishedAt,
-          serverConnectionConfigId = localLibraryItem.serverConnectionConfigId,
-          serverAddress = localLibraryItem.serverAddress,
-          serverUserId = localLibraryItem.serverUserId,
-          libraryItemId = localLibraryItem.libraryItemId,
-          episodeId = mediaProgress.episodeId)
+        val localMediaProgress = localLibraryItem.createLocalMediaProgress(mediaProgress, localEpisodeId)
 
         Log.d(tag, "syncServerMediaProgressWithLocalMediaProgress: Saving new local media progress $localMediaProgress")
         DeviceManager.dbManager.saveLocalMediaProgress(localMediaProgress)

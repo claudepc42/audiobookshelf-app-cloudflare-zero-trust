@@ -2,6 +2,8 @@ import { Network } from '@capacitor/network'
 import { AbsDatabase } from '@/plugins/capacitor'
 import { AbsAudioPlayer } from '@/plugins/capacitor'
 import { PlayMethod } from '@/plugins/constants'
+import { loadNhFont } from '@/utils/nhFont'
+import { AbsWidgetUpdater } from '@/plugins/capacitor/AbsWidgetUpdater'
 
 // NanoHive customization settings — ported from nanohive-abs-theme/theme/enhancements.js
 // defaultSettings (lines 27-53). Fields with no destination in this mobile app
@@ -110,7 +112,11 @@ export const NH_SETTINGS_DEFAULTS = {
   // Full kill-switch for the cinematic blurred-cover background (layouts/default.vue's
   // nhCinematicMode/#nh-home-bg) — does not affect the separate always-on ambient
   // gradient wash (#nh-ambient-bg), which NH's own source doesn't gate on this setting.
-  cinematicBg: true
+  cinematicBg: true,
+  // Whether the features that need a NanoHive server (ratings, reports, family stats, avatar uploads, server
+  // art and logo) are shown. 'auto' hides them when the server turns out to have no NanoHive backend, 'show'
+  // always shows them, 'hide' always hides them. Local theming never depends on this.
+  nhServerMode: 'auto'
 }
 
 // NH source: enhancements.js baseThemes (lines 67-80)
@@ -253,9 +259,12 @@ export function nhStarText(v, step) {
 
 // NH source: NH_RT_T (book-details.js:915-918). Only English and Polish exist in
 // NH's own source — not a gap on our part, matches their real scope.
+// NH source: nhRtAnonLabel() (book-details.js:981-984) — the fallback shown
+// when a rating's server-masked user comes back as '' (a social "names" or
+// "shareRatings" privacy setting, njs/nh-ratings.js — see RatingsWidget.vue).
 const NH_RATING_STRINGS = {
-  en: { ratingWords: ['rating', 'ratings'], reviewWords: ['review', 'reviews'], yourLabel: 'Your rating:', rateHint: 'Click to rate', ph: 'Add a short review (optional)…', save: 'Save', clear: 'Remove', addReview: 'Add a review', editReview: 'Edit review', you: 'you', err: 'Could not save', del: 'remove' },
-  pl: { ratingWords: ['ocena', 'oceny', 'ocen'], reviewWords: ['recenzja', 'recenzje', 'recenzji'], yourLabel: 'Twoja ocena:', rateHint: 'Kliknij, aby ocenić', ph: 'Dodaj krótką recenzję (opcjonalnie)…', save: 'Zapisz', clear: 'Usuń', addReview: 'Dodaj recenzję', editReview: 'Edytuj recenzję', you: 'ty', err: 'Nie udało się zapisać', del: 'usuń' }
+  en: { ratingWords: ['rating', 'ratings'], reviewWords: ['review', 'reviews'], yourLabel: 'Your rating:', rateHint: 'Click to rate', ph: 'Add a short review (optional)…', save: 'Save', clear: 'Remove', addReview: 'Add a review', editReview: 'Edit review', you: 'you', err: 'Could not save', del: 'remove', anon: 'Anonymous' },
+  pl: { ratingWords: ['ocena', 'oceny', 'ocen'], reviewWords: ['recenzja', 'recenzje', 'recenzji'], yourLabel: 'Twoja ocena:', rateHint: 'Kliknij, aby ocenić', ph: 'Dodaj krótką recenzję (opcjonalnie)…', save: 'Zapisz', clear: 'Usuń', addReview: 'Dodaj recenzję', editReview: 'Edytuj recenzję', you: 'ty', err: 'Nie udało się zapisać', del: 'usuń', anon: 'Anonim' }
 }
 export function nhRatingStrings(lang) {
   const code = (lang || 'en').split('-')[0].toLowerCase()
@@ -398,6 +407,7 @@ export const state = () => ({
   isCasting: false,
   isCastAvailable: false,
   attemptingConnection: false,
+  cfSessionExpired: false, // the Cloudflare login needs renewing (top-bar shield turns red)
   socketConnected: false,
   networkConnected: false,
   networkConnectionType: null,
@@ -445,7 +455,19 @@ export const state = () => ({
   // of whatever the user has locally, not persisted into their own saved
   // settings, so a lock lifting later restores their original preference.
   nhServerConfig: null,
+  // Whether the current server has a NanoHive backend: null = not known yet, 'present' or 'absent'.
+  // Set from the answer to GET /_nh/server-config.json (a 404 means absent); anything else leaves it unknown.
+  nhBackend: null,
   nhServerLocks: {},
+  // The user's own value for every setting an admin lock is currently forcing off. The forced
+  // false lives only in nhSettings; saving writes these instead, so lifting the lock restores
+  // what the user really had.
+  nhLockedOriginals: {},
+  // Don't retry a failed series-meta fetch before this time
+  nhSeriesMetaRetryAt: 0,
+  // Bumped whenever the NanoHive caches are reset (server change or logout); a reply to a request
+  // made before the reset belongs to the old server and is ignored
+  nhCacheEpoch: 0,
   isNetworkListenerInit: false,
   serverSettings: null,
   lastBookshelfScrollData: {},
@@ -453,6 +475,14 @@ export const state = () => ({
 })
 
 export const getters = {
+  // Whether features that need a NanoHive server should be shown. Unknown counts as on, so a slow or
+  // offline start never hides anything; only a definite "no backend" answer does.
+  nhServerFeaturesOn: (state) => {
+    const mode = state.nhSettings.nhServerMode
+    if (mode === 'show') return true
+    if (mode === 'hide') return false
+    return state.nhBackend !== 'absent'
+  },
   getCurrentPlaybackSessionId: (state) => {
     return state.currentPlaybackSession?.id || null
   },
@@ -525,6 +555,43 @@ export const getters = {
 }
 
 export const actions = {
+  // Loads this user's saved NanoHive settings (per user, see localStore.nhSettingsKey) and applies
+  // them: boot, and again whenever a different user signs in.
+  async loadNhSettings({ commit, dispatch }) {
+    const settings = await this.$localStore.getNhSettings()
+    commit('setNhSettings', settings || {})
+    // The widget reads one fixed key, so a different user's saved look has to be written to it when
+    // their settings load, not only when they next save
+    if (await this.$localStore.writeNhWidgetKey(settings || {})) AbsWidgetUpdater.refresh().catch(() => {})
+    // On unless the user explicitly turned it off
+    await dispatch('setNhThemeEnabled', settings?.active !== false)
+    return settings
+  },
+  // Turns the NanoHive theme on or off and puts the right stock theme back when it goes off
+  async setNhThemeEnabled({ commit }, active) {
+    commit('setNhThemeActive', active)
+    if (active) {
+      document.documentElement.dataset.theme = 'nanohive'
+      loadNhFont()
+      return
+    }
+    const previousTheme = await this.$localStore.getTheme()
+    if (previousTheme) document.documentElement.dataset.theme = previousTheme
+    else delete document.documentElement.dataset.theme
+  },
+  // The one way to persist NanoHive settings. Merges the in-memory settings over the saved ones,
+  // but writes the user's own values for anything an admin lock is forcing off.
+  async saveNhSettings({ state }) {
+    const saved = (await this.$localStore.getNhSettings()) || {}
+    const merged = { ...saved, ...state.nhSettings, ...state.nhLockedOriginals, active: state.nhThemeActive }
+    await this.$localStore.setNhSettings(merged)
+    // The home-screen widget only redrew when the opacity slider moved, so a new accent colour or
+    // base theme showed up at the next play/pause. Redraw it when any of its three values changed.
+    const widgetLook = (s) => `${s.accentColor}|${s.baseTheme}|${s.nhGlassEffect?.cssVars?.['--nh-widget-opacity']}`
+    if (widgetLook(saved) !== widgetLook(merged)) {
+      AbsWidgetUpdater.refresh().catch(() => {})
+    }
+  },
   // Listen for network connection
   // Initialises the Capacitor Network listener and the AbsAudioPlayer metered-network listener.
   async setupNetworkListener({ state, commit }) {
@@ -582,6 +649,9 @@ export const mutations = {
   setAttemptingConnection(state, val) {
     state.attemptingConnection = val
   },
+  setCfSessionExpired(state, val) {
+    state.cfSessionExpired = !!val
+  },
   setPlayerPlaying(state, val) {
     state.playerIsPlaying = val
   },
@@ -599,10 +669,27 @@ export const mutations = {
   setNhHomeCoverUrl(state, val) {
     state.nhHomeCoverUrl = val
   },
+  // Settings loaded from storage. Server locks that are already known are forced on top, and the
+  // loaded values are kept so they can be saved and restored.
   setNhSettings(state, settings) {
-    state.nhSettings = { ...NH_SETTINGS_DEFAULTS, ...settings }
+    const loaded = { ...NH_SETTINGS_DEFAULTS, ...settings }
+    const originals = {}
+    const forced = { ...loaded }
+    Object.keys(state.nhServerLocks).forEach((lk) => {
+      const key = NH_LOCKS[lk]
+      if (!key) return
+      originals[key] = loaded[key]
+      forced[key] = false
+    })
+    state.nhLockedOriginals = originals
+    state.nhSettings = forced
   },
   setNhSetting(state, { key, value }) {
+    // A locked setting stays off; remember what the user picked for when the lock lifts
+    if (Object.prototype.hasOwnProperty.call(state.nhLockedOriginals, key)) {
+      state.nhLockedOriginals = { ...state.nhLockedOriginals, [key]: value }
+      return
+    }
     state.nhSettings = { ...state.nhSettings, [key]: value }
   },
   setIsFirstLoad(state, val) {
@@ -648,6 +735,33 @@ export const mutations = {
   },
   setNhThemeActive(state, val) {
     state.nhThemeActive = val
+    // Keep the saved flag in step: every save merges this object, and a stale `active` there
+    // used to turn NanoHive back on
+    state.nhSettings = { ...state.nhSettings, active: val }
+  },
+  // Server change or logout: nothing cached from the previous server (or user) applies any more
+  resetNhCaches(state) {
+    state.nhRatingsBulk = null
+    state.nhRatingsBulkAt = 0
+    state.nhRatingsDead = false
+    state.nhRatingsBulkFails = 0
+    state.nhRatingsRetryAt = 0
+    state.nhCollectionArt = null
+    state.nhSeriesCovers = null
+    state.nhSeriesDescs = null
+    state.nhAvatars = null
+    state.nhSeriesDescText = {}
+    state.nhSeriesMetaRetryAt = 0
+    state.nhCacheEpoch++
+    state.nhServerConfig = null
+    state.nhBackend = null
+    state.nhServerLocks = {}
+    // No locks any more: give the user's own values back
+    state.nhSettings = { ...state.nhSettings, ...state.nhLockedOriginals }
+    state.nhLockedOriginals = {}
+  },
+  setNhSeriesMetaRetryAt(state, val) {
+    state.nhSeriesMetaRetryAt = val
   },
   setNhRatingsBulk(state, items) {
     state.nhRatingsBulk = items
@@ -676,7 +790,13 @@ export const mutations = {
     state.nhAvatars = avatars || {}
   },
   setNhSeriesDescText(state, { seriesId, text }) {
-    state.nhSeriesDescText = { ...state.nhSeriesDescText, [seriesId]: text }
+    const next = { ...state.nhSeriesDescText }
+    if (text === undefined) delete next[seriesId]
+    else next[seriesId] = text
+    state.nhSeriesDescText = next
+  },
+  setNhBackend(state, val) {
+    state.nhBackend = val
   },
   setNhServerConfig(state, cfg) {
     state.nhServerConfig = cfg || {}
@@ -686,13 +806,23 @@ export const mutations = {
     })
     state.nhServerLocks = locks
     // Live-only override: forces locked settings off in the CURRENT session
-    // state, never written to localStorage, so lifting the lock later restores
+    // state. saveNhSettings writes the user's own values (nhLockedOriginals)
+    // instead of the forced ones, so lifting the lock later restores
     // whatever the user actually had saved.
-    const forced = { ...state.nhSettings }
-    Object.keys(locks).forEach((lk) => {
-      forced[NH_LOCKS[lk]] = false
+    const previous = state.nhLockedOriginals
+    const settings = { ...state.nhSettings }
+    const originals = {}
+    Object.keys(NH_LOCKS).forEach((lk) => {
+      const key = NH_LOCKS[lk]
+      if (locks[lk]) {
+        originals[key] = Object.prototype.hasOwnProperty.call(previous, key) ? previous[key] : settings[key]
+        settings[key] = false
+      } else if (Object.prototype.hasOwnProperty.call(previous, key)) {
+        settings[key] = previous[key] // the lock was lifted
+      }
     })
-    state.nhSettings = forced
+    state.nhLockedOriginals = originals
+    state.nhSettings = settings
   },
   // NH source: nh-rating-change listener (enhancements.js:4735-4744) — patch the
   // shared cache in place after a save instead of a full refetch, so every open
@@ -706,6 +836,8 @@ export const mutations = {
   },
   setNhRatingsDead(state, val) {
     state.nhRatingsDead = val
+    // Looks again after a minute; the shared fetch clears the flag if the backend answers
+    state.nhRatingsRetryAt = val ? Date.now() + 60000 : 0
   },
   setServerSettings(state, val) {
     state.serverSettings = val

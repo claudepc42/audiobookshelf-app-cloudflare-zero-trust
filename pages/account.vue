@@ -14,7 +14,7 @@
          reports submitted via the item-page "Report a problem" flow. Silently absent
          if there's no NanoHive backend to talk to (nhThemeActive gate + graceful fetch
          failure inside the modal). -->
-    <ui-btn v-if="isAdminOrUp && nhThemeActive" color="bg bg-opacity-50 flex items-center justify-between gap-2 ml-auto text-base mt-4" @click="showReportQueue = true">
+    <ui-btn v-if="isAdminOrUp && nhThemeActive && nhServerOn" color="bg bg-opacity-50 flex items-center justify-between gap-2 ml-auto text-base mt-4" @click="showReportQueue = true">
       Reported Problems<span class="material-symbols" style="font-size: 1.1rem">flag</span>
     </ui-btn>
 
@@ -39,7 +39,7 @@
     <modals-tidy-authors-modal v-model="showTidyAuthors" />
     <modals-report-queue-modal v-model="showReportQueue" />
 
-    <div class="flex justify-center items-center my-4 left-0 right-0 bottom-0 absolute">
+    <div class="flex justify-center items-center my-4 left-0 right-0 bottom-0 absolute p-4">
       <p class="text-sm text-fg">{{ $strings.MessageReportBugsAndContribute }} <a class="underline" href="https://github.com/advplyr/audiobookshelf-app" target="_blank">GitHub</a></p>
       <a href="https://github.com/advplyr/audiobookshelf-app" target="_blank" class="text-fg hover:scale-150 hover:rotate-6 transform duration-500 ml-2">
         <svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" width="24" height="24" viewBox="0 0 24 24">
@@ -95,6 +95,15 @@ export default {
       // Saved in server connection config after 0.9.81
       return this.serverConnectionConfig.version
     },
+    // False when this server has no NanoHive backend, or the user turned the server features off
+    nhServerOn() {
+      return this.$store.getters.nhServerFeaturesOn
+    },
+    // An admin's photo is uploaded to the server. Without a NanoHive server there is nowhere to upload it,
+    // so the photo stays on this device, as it does for everyone else.
+    usesServerAvatar() {
+      return this.isAdminOrUp && this.nhServerOn
+    },
     myAvatarUrl() {
       return this.user ? this.nhAvatarUrl(this.user.id) : null
     }
@@ -118,7 +127,7 @@ export default {
       }
       const reader = new FileReader()
       reader.onload = () => {
-        if (this.isAdminOrUp) {
+        if (this.usesServerAvatar) {
           const base64 = reader.result.split(',')[1]
           this.saveAvatar(base64)
         } else {
@@ -132,8 +141,7 @@ export default {
     },
     async saveLocalAvatar(dataUrl) {
       this.$store.commit('setNhSetting', { key: 'localAvatarDataUrl', value: dataUrl })
-      const saved = (await this.$localStore.getNhSettings()) || {}
-      await this.$localStore.setNhSettings({ ...saved, ...this.$store.state.nhSettings })
+      await this.$store.dispatch('saveNhSettings')
     },
     async saveAvatar(base64) {
       this.avatarSaving = true
@@ -159,7 +167,8 @@ export default {
           })
         }
       } catch (e) {
-        this.$toast.error('Failed to save photo')
+        if (e?.status === 404) this.$nhNeedsServer()
+        else this.$toast.error('Failed to save photo')
       }
       try {
         await Filesystem.deleteFile({ path: tempPath, directory: Directory.Cache })
@@ -167,7 +176,7 @@ export default {
       this.avatarSaving = false
     },
     async clearAvatar() {
-      if (!this.isAdminOrUp) {
+      if (!this.usesServerAvatar) {
         await this.saveLocalAvatar(null)
         return
       }

@@ -53,7 +53,11 @@ export default {
       return this.store.getters['globals/getLibraryItemCoverSrc'](book, '')
     },
     async buildCoverImg(coverData, bgCoverWidth, offsetLeft, zIndex, forceCoverBg = false) {
-      var src = coverData.coverUrl
+      // The saved copy of the cover (or the live URL when it could not be saved)
+      // Series cards are mounted by hand with no parent, so `this.$coverCache` is undefined here (Nuxt reads
+      // injected plugins from the root instance's options): take it from the app instance instead.
+      var coverCache = this.$coverCache || (typeof window !== 'undefined' && window.$nuxt ? window.$nuxt.$coverCache : null)
+      var src = coverCache ? await coverCache.once(coverData.coverUrl) : coverData.coverUrl
 
       var showCoverBg =
         forceCoverBg ||
@@ -161,15 +165,9 @@ export default {
       this.coverWrapperEl = outerdiv
       outerdiv.className = 'w-full h-full relative box-shadow-book'
 
-      var coverImageEls = []
-      var offsetLeft = 0
-      for (let i = 0; i < validCovers.length; i++) {
-        offsetLeft = widthPer * i
-        var zIndex = validCovers.length - i
-        var img = await this.buildCoverImg(validCovers[i], coverWidth, offsetLeft, zIndex, validCovers.length === 1)
-        outerdiv.appendChild(img)
-        coverImageEls.push(img)
-      }
+      // All the covers at once, added in order
+      var coverImageEls = await Promise.all(validCovers.map((cover, i) => this.buildCoverImg(cover, coverWidth, widthPer * i, validCovers.length - i, validCovers.length === 1)))
+      coverImageEls.forEach((img) => outerdiv.appendChild(img))
 
       this.coverImageEls = coverImageEls
 

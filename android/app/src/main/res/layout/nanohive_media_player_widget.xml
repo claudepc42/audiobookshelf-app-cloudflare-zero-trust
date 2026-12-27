@@ -96,10 +96,14 @@
     <LinearLayout
       android:layout_width="match_parent"
       android:layout_height="0dp"
-      android:layout_weight="32"
+      android:layout_weight="40"
       android:orientation="horizontal"
       android:gravity="top">
 
+      <!-- Row weights are 40/38/31 (were 32/44/33 originally): on a widget one row tall the title row got
+           about 14px less than the 14sp title + 12sp author line need, and the author line was cut
+           off. Letting the text overflow the row (clipChildren) did not work in a widget. The
+           transport icons come out slightly smaller and sit a little lower. -->
       <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
@@ -136,17 +140,20 @@
         android:layout_width="wrap_content"
         android:layout_height="match_parent"
         android:orientation="horizontal"
-        android:gravity="center_vertical">
+        android:gravity="top">
 
         <!-- padding shrinks the effective rendered size by ~10% relative
              to filling the full row height, per direct request — these
              stay match_parent + adjustViewBounds (proportional), just
-             with a small inset carved out of that same box. -->
+             with a small inset carved out of that same box. These two are a fixed 32dp, not the
+             full row height: they used to fill the row, so a widget stretched to two rows or more
+             got huge icons that squeezed the title and author down to a few letters. (maxHeight
+             was tried first and has no effect here.) 32dp is about the row height at the default
+             97dp widget, so that size is unchanged. -->
         <ImageView
           android:id="@+id/widgetBookmarkButton"
-          android:layout_width="wrap_content"
-          android:layout_height="match_parent"
-          android:adjustViewBounds="true"
+          android:layout_width="32dp"
+          android:layout_height="32dp"
           android:padding="5dp"
           android:layout_marginEnd="7dp"
           android:scaleType="fitCenter"
@@ -154,25 +161,25 @@
 
         <ImageView
           android:id="@+id/widgetSleepTimerButton"
-          android:layout_width="wrap_content"
-          android:layout_height="match_parent"
-          android:adjustViewBounds="true"
+          android:layout_width="32dp"
+          android:layout_height="32dp"
           android:padding="5dp"
           android:scaleType="fitCenter"
           android:src="@drawable/nh_widget_icon_sleep" />
       </LinearLayout>
     </LinearLayout>
 
-    <!-- Row 2 (weight 44): transport row. Icons are non-weighted
-         (natural width, derived from their own resolved height via
-         adjustViewBounds); the four empty-ImageView spacers ARE weighted
-         (1 each), so leftover horizontal room splits evenly around/between
-         them — space-around, not a fixed dp gap. -->
+    <!-- Row 2 (weight 38): transport row. The three icons are weighted (3 each) and the four
+         empty-ImageView spacers are weighted (1 each), so horizontal room splits evenly around
+         and between them. Each icon is fitCenter inside its own cell: as tall as the row when
+         there is room, shrunk to the cell when the widget is narrow. They used to be
+         wrap_content, and at a narrow widget the forward arrow was pushed past the right edge
+         and clipped. -->
     <LinearLayout
       android:id="@+id/widgetButtonContainer"
       android:layout_width="match_parent"
       android:layout_height="0dp"
-      android:layout_weight="44"
+      android:layout_weight="38"
       android:orientation="horizontal"
       android:gravity="center_vertical">
 
@@ -183,10 +190,10 @@
            triangle at the same bounding box, even at equal height. -->
       <ImageView
         android:id="@+id/widgetRewindButton"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:adjustViewBounds="true"
-        android:padding="6dp"
+        android:layout_weight="3"
+        android:padding="4dp"
         android:scaleType="fitCenter"
         android:src="@drawable/exo_icon_rewind" />
 
@@ -194,20 +201,20 @@
 
       <ImageView
         android:id="@+id/widgetPlayPauseButton"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:adjustViewBounds="true"
+        android:layout_weight="3"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_media_play_dark" />
+        android:src="@drawable/nh_widget_icon_play" />
 
       <ImageView android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
 
       <ImageView
         android:id="@+id/widgetFastForwardButton"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:adjustViewBounds="true"
-        android:padding="6dp"
+        android:layout_weight="3"
+        android:padding="4dp"
         android:scaleType="fitCenter"
         android:src="@drawable/exo_icon_fastforward" />
 
@@ -226,7 +233,7 @@
     <LinearLayout
       android:layout_width="match_parent"
       android:layout_height="0dp"
-      android:layout_weight="33"
+      android:layout_weight="31"
       android:orientation="vertical"
       android:gravity="top">
 

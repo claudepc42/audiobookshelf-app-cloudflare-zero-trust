@@ -12,6 +12,40 @@ import { NH_SETTINGS_DEFAULTS, NH_GLASS_EFFECT_CONTROLS, NH_GLASS_PANEL_DEFAULTS
 
 Vue.directive('click-outside', vClickOutside.directive)
 
+// NH source: nhRtStarNudge() (book-details.js:1016-1030). The ★ glyph comes
+// from whatever symbol font the platform falls back to, and several of those
+// draw the ink low inside the line box, so a flex-centered star row sags
+// under the score/review text next to it — font-dependent, so it may not
+// reproduce on every device. Measures the actual rendered glyph against the
+// font's line box and counter-shifts by exactly that difference; a font with
+// no sag measures ~0 and gets no transform at all (see the 0.5px guard).
+let nhStarNudgeCtx = null
+function nhStarNudge(el, tries = 0) {
+  try {
+    if (!el.isConnected) {
+      // Waits a few frames for the element to attach; one removed before that must not retry forever
+      if (tries < 30) requestAnimationFrame(() => nhStarNudge(el, tries + 1))
+      return
+    }
+    const cs = getComputedStyle(el)
+    nhStarNudgeCtx = nhStarNudgeCtx || document.createElement('canvas').getContext('2d')
+    nhStarNudgeCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} / ${cs.lineHeight} ${cs.fontFamily}`
+    const g = nhStarNudgeCtx.measureText('★')
+    const f = nhStarNudgeCtx.measureText('Hg')
+    if (g.actualBoundingBoxAscent === undefined || f.fontBoundingBoxAscent === undefined) return
+    const inkMid = (g.actualBoundingBoxAscent - g.actualBoundingBoxDescent) / 2
+    const boxMid = (f.fontBoundingBoxAscent - f.fontBoundingBoxDescent) / 2
+    const off = inkMid - boxMid // negative = ink sits low = translate up
+    if (Math.abs(off) > 0.5) el.style.transform = `translateY(${off.toFixed(2)}px)`
+  } catch (e) {
+    // Canvas metrics unavailable — leave the star row unshifted
+  }
+}
+Vue.directive('nh-star-nudge', {
+  inserted: (el) => requestAnimationFrame(() => nhStarNudge(el)),
+  componentUpdated: (el) => requestAnimationFrame(() => nhStarNudge(el))
+})
+
 if (Capacitor.getPlatform() != 'web') {
   const setStatusBarStyleDark = async () => {
     await StatusBar.setStyle({ style: Style.Dark })
@@ -269,11 +303,55 @@ function isValidVersion(currentVersion, minVersion) {
   return true
 }
 
-export default ({ store, app }, inject) => {
+export default async ({ store, app }, inject) => {
   const eventBus = new Vue()
   inject('eventBus', eventBus)
 
   inject('isValidVersion', isValidVersion)
+
+  // Hydrate user/libraries from local cache before the app finishes booting,
+  // so the bookshelf's very first render already has real shelves/progress
+  // instead of showing blank/"not connected" until the live /api/authorize
+  // round-trip resolves. Previously that round-trip (layouts/default.vue's
+  // attemptConnection()) only started once this plugin's work was done and
+  // the page had already mounted and found nothing — always a blank-then-
+  // pop-in frame, even with a good connection, not just offline. This is
+  // `await`ed (unlike the theme/NH-settings hydration below, which is
+  // intentionally fire-and-forget) because Nuxt blocks mounting the app on
+  // this plugin's returned promise, and this one specifically needs to land
+  // before any page component mounts and calls fetchCategories().
+  // attemptConnection() still runs after this (see mounted() in
+  // layouts/default.vue) to confirm/refresh against the live server —
+  // this is an optimistic guess for first paint only, never the source of
+  // truth. isHydratedFromCache marks it as such.
+  try {
+    if (!store.state.user.user) {
+      const deviceData = await app.$db.getDeviceData()
+      let serverConfig = null
+      if (deviceData?.lastServerConnectionConfigId && deviceData.serverConnectionConfigs?.length) {
+        serverConfig = deviceData.serverConnectionConfigs.find((scc) => scc.id == deviceData.lastServerConnectionConfigId)
+      }
+      if (serverConfig) {
+        const cachedUser = await app.$localStore.getCachedUser(serverConfig.id)
+        if (cachedUser) {
+          store.commit('user/setUser', cachedUser)
+          store.commit('user/setAccessToken', serverConfig.token)
+          store.commit('user/setServerConnectionConfig', serverConfig)
+          store.commit('user/setIsHydratedFromCache', true)
+
+          const cachedLibraries = await app.$localStore.getCachedLibraries(serverConfig.id, cachedUser.id)
+          if (cachedLibraries?.length) {
+            store.commit('libraries/set', cachedLibraries)
+            const lastLibraryId = await app.$localStore.getLastLibraryId()
+            const libId = lastLibraryId && cachedLibraries.some((l) => l.id === lastLibraryId) ? lastLibraryId : cachedLibraries[0].id
+            store.commit('libraries/setCurrentLibrary', libId)
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[init] Failed to hydrate cached session', e)
+  }
 
   // Set theme
   app.$localStore?.getTheme()?.then((theme) => {
@@ -283,19 +361,10 @@ export default ({ store, app }, inject) => {
   })
 
   // NanoHive theme — overrides the stock theme if the user previously activated it
-  app.$localStore?.getNhSettings()?.then(async (nhSettings) => {
+  store.dispatch('loadNhSettings')?.then(async (nhSettings) => {
     // Persisted customizations (accent colour, base theme, font, etc.) load regardless
     // of whether NH is currently active, so they're ready the instant the user toggles it on.
-    if (nhSettings) store.commit('setNhSettings', nhSettings)
-    if (nhSettings?.active) {
-      store.commit('setNhThemeActive', true)
-      document.documentElement.dataset.theme = 'nanohive'
-      const link = document.createElement('link')
-      link.id = 'nh-spectral-font'
-      link.rel = 'stylesheet'
-      link.href = 'https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap'
-      document.head.appendChild(link)
-    }
+    // An explicit "off" now sticks across restarts (loadNhSettings only turns NH on by default).
 
     // Applies the shipped Glass Effect Tuner defaults once, ever, overwriting
     // any existing active tuning (Slot 1-3 untouched). Gated on a flag that's
@@ -363,6 +432,10 @@ export default ({ store, app }, inject) => {
    * Listen for url open events for the app. This handles both custom URL scheme links as well as URLs your app handles
    */
   App.addListener('appUrlOpen', (data) => {
+    // On a cold launch this fires before the components that care have mounted, and the event bus
+    // keeps nothing for late subscribers. Remember the URL so AudioPlayerContainer can pick it up
+    // once the UI is ready (it clears this when it handles a URL live).
+    eventBus.lastUrlOpen = data.url
     eventBus.$emit('url-open', data.url)
   })
 }

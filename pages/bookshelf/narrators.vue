@@ -14,6 +14,7 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 import { nhNarratorStrings, nhRatingWord } from '@/store/index'
 
 // NH source: narrators page redesign (enhancements.js:6582-6794, "NARRATORS
@@ -23,6 +24,7 @@ import { nhNarratorStrings, nhRatingWord } from '@/store/index'
 // every card's cover collage, same as NH's own nhNr.byName map — per-narrator
 // requests were NH's own measured cause of 15s+ loads on big libraries.
 export default {
+  mixins: [savedPageRefresh],
   data() {
     return {
       narrators: [],
@@ -83,6 +85,11 @@ export default {
         return
       }
       this.loadedLibraryId = libraryId
+      this.watchFresh(`/api/libraries/${libraryId}/narrators`, (response) => {
+        if (this.currentLibraryId !== libraryId) return
+        this.narrators = response.narrators || []
+        this.$eventBus.$emit('bookshelf-total-entities', this.narrators.length)
+      })
       const narrators = await this.$nativeHttp
         .get(`/api/libraries/${libraryId}/narrators`)
         .then((response) => response.narrators || [])
@@ -96,14 +103,15 @@ export default {
       if (this.currentLibraryId !== libraryId) return
       this.narrators = narrators
       this.$eventBus.$emit('bookshelf-total-entities', this.narrators.length)
-      this.loading = false
       this.loadCoverMap()
     },
     async loadCoverMap() {
       const libId = this.currentLibraryId
-      const payload = await this.$nativeHttp
-        .get(`/api/libraries/${libId}/items?limit=0&sort=media.metadata.title`)
-        .catch(() => null)
+      const url = `/api/libraries/${libId}/items?limit=0&sort=media.metadata.title`
+      this.watchFresh(url, (fresh) => this.applyCoverMap(fresh, libId))
+      this.applyCoverMap(await this.$nativeHttp.get(url).catch(() => null), libId)
+    },
+    applyCoverMap(payload, libId) {
       if (!payload?.results || this.currentLibraryId !== libId) return
       const map = {}
       payload.results.forEach((it) => {
