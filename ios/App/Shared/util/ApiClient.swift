@@ -374,16 +374,10 @@ class ApiClient {
     // MARK: - Stale CF session detection
 
     /**
-     * Mirrors ApiHandler.kt's makeRequest exactly: a "successful" (2xx) response whose body
-     * is HTML instead of the expected JSON/plain-text usually means a CF challenge/login page
-     * was silently returned. Android's native layer does NOT pre-gate this on isSsoAuth/
-     * customHeaders — it always attempts a live probe on JSON-parse failure and only fires
-     * notifyCfSessionExpired() if that probe confirms a real cloudflareaccess.com redirect.
-     * (nativeHttp.js's JS-layer looksLikeStaleCfResponse — a cheaper pattern-match with no
-     * live confirmation — is a DIFFERENT, JS-only check; this native method mirrors
-     * ApiHandler.kt instead, since that's the actual native-layer counterpart.) Doing it this
-     * way (probe-confirmed, not gated on connection type) avoids a false positive if a non-CF
-     * server ever returns a genuine HTML error page on a 2xx status.
+     * Mirrors ApiHandler.kt's makeRequest: a "successful" (2xx) response whose body is HTML
+     * instead of the expected JSON/plain-text usually means a CF challenge/login page was
+     * silently returned. AbsCfZeroTrust.checkSessionAndNotify() then tests the real session and
+     * only tells JS when it has expired, so a genuine HTML error page is not a false positive.
      */
     /// Returns true when the "successful" 2xx body actually looks like a CF challenge/login
     /// page rather than real content — callers that only check HTTP success (no decode step
@@ -397,15 +391,7 @@ class ApiClient {
         let trimmed = bodyString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard trimmed.hasPrefix("<!doctype") || trimmed.hasPrefix("<html") else { return false }
 
-        let address = Store.effectiveAddress
-        if !address.isEmpty {
-            DispatchQueue.global(qos: .background).async {
-                if AbsCfZeroTrust.doProbeCfChallenge(serverAddress: address) {
-                    AbsLogger.info(message: "ApiClient: makeRequest: CF session expired — notifying JS")
-                    AbsCfZeroTrust.notifyCfSessionExpired()
-                }
-            }
-        }
+        AbsCfZeroTrust.checkSessionAndNotify()
         return true
     }
 

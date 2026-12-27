@@ -93,7 +93,7 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
         let finalHost = downloadTask.response?.url?.host ?? ""
         if !originalHost.isEmpty && !finalHost.isEmpty && finalHost != originalHost {
             AbsLogger.error(message: "AbsDownloader: Download redirected to unexpected host \(finalHost) (expected \(originalHost)) — possible auth challenge")
-            AbsCfZeroTrust.notifyCfSessionExpired()
+            AbsCfZeroTrust.checkSessionAndNotify()
             handleDownloadTaskUpdate(downloadTask: downloadTask) { downloadItem, downloadItemPart in
                 let realm = try Realm()
                 guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: downloadItemPart.id) else {
@@ -159,19 +159,10 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                     liveDownloadItemPart.failed = true
                 }
 
-                // Mirrors DownloadItemManager.kt's checkDownloadItemPart STATUS_FAILED branch —
-                // a hard download failure (not just a successful-but-redirected response, which
+                // A hard download failure (not just a successful-but-redirected response, which
                 // didFinishDownloadingTo already handles) can also mean a CF challenge rejected
-                // the request outright. Probe so the WebView re-auth flow can fire.
-                let address = Store.effectiveAddress
-                if !address.isEmpty {
-                    DispatchQueue.global(qos: .background).async {
-                        if AbsCfZeroTrust.doProbeCfChallenge(serverAddress: address) {
-                            AbsLogger.info(message: "AbsDownloader: CF session expired during download failure — notifying JS")
-                            AbsCfZeroTrust.notifyCfSessionExpired()
-                        }
-                    }
-                }
+                // the request outright. Test the session so the WebView re-auth flow can fire.
+                AbsCfZeroTrust.checkSessionAndNotify()
 
                 throw error
             }

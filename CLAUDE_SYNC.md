@@ -178,6 +178,38 @@ execution-level verification (none, this round) vs. hand-traced logic
 verification (all three) so the Windows side knows exactly what "verified"
 means here before re-triggering Greptile.
 
+### 2026-12-27
+
+Tools: Xcode 27.0 beta (27A5252f), iOS 27 Simulator (iPhone 17 Pro), CocoaPods 1.17.0, Node 26.7.0, npm 11.19.0.
+
+**Commits on `wip-macos-ios`:** `3d75248f` merges `origin/master` at `d87eef41` (no conflicts, not even `project.pbxproj`; the deployment target stays 15.0). `03f71903` brings in upstream **0.14.3-beta** (translations and version numbers only) and two iOS download log lines from upstream `d2196ce0` that the 0.14.2 merge had missed. The P6-01 and P6-13 work below is in the commit that carries this entry. No shared web files and nothing under `android/` changed apart from the 0.14.3 version numbers and translations, so Android was not re-tested here.
+
+**P6-01 fixed.** `AbsCfZeroTrust` and `AbsWidgetUpdater` are now registered in `MyViewController.swift`. Before: the app stopped at the Cloudflare listener on every launch, so with a saved server it reported no network and showed "Bookshelf empty". After: it reconnects by itself and Home fills. The try/catch around the listener in `layouts/default.vue` was left alone because of the theme work; it is no longer needed for iOS, only a safety net.
+
+**P6-13 fixed together with it**, because registering the plugin made that code reachable for the first time. The native check only asked whether the server is behind Cloudflare, not whether the saved session still works, so any playback error would have opened the login window. `AbsCfZeroTrust.swift` is now a port of the Kotlin (`checkSessionAndNotify`, a third "unknown" state returned as `cookiesUnknown`, the primary address, one check at a time). iOS only: the probe session must not cache, or a stored answer hides that a path is protected.
+
+**Run on the Simulator** against a local server (3.0.1) and a local stand-in for Cloudflare Access, not the real Cloudflare:
+- Updating over the 0.13.0 build from August: settings kept, Realm upgraded to 22, no crash.
+- Log in, close, reopen: reconnects. Switching between two saved servers works.
+- The Cloudflare login window opens, closes itself and saves the cookie.
+- Valid session and failing audio: no login window. Expired session and failing audio: one login window, new cookie saved, playback works on the next tap. No Cloudflare and failing audio: no login window.
+- Streamed playback and pause, NanoHive Home and mini player render.
+
+**Only read, not run:** the native API and download paths that call the new check, the widget (no target yet), LAN routing.
+
+**For the Windows side (shared web code):**
+1. **False Cloudflare login window, seen on iOS.** Server 3.0.1 without NanoHive answers `/_nh/api/ratings` with a redirect to its HTML login page (status 200). `looksLikeStaleCfResponse` in `plugins/nativeHttp.js` takes that for an expired session and opens the login window right after a successful login. Same code on Android, not run there. Leaving `/_nh/` out of that check would avoid it.
+2. **Themes on iPhone:** `plugins/init.client.js` line 51 sets light status bar text for every theme, also light ones. Spacing for the notch and home bar is best handled in the framework. A theme feature that needs native code needs a Swift version, so please list those here.
+3. Upstream 0.14.3-beta is already in `wip-macos-ios`.
+
+**Open on iOS:**
+- `ApiClient.handleTokenRefresh` sends the refresh to the primary address but adds the Cloudflare headers only when the current route is the primary one, so on the LAN it reaches Cloudflare without them. Android checks the URL it calls. P6-03, P6-04 and P6-17 are mostly done by the 0.14.2 merge (logout only on 401/403, token deleted, log cleanup), contrary to the 2026-12-21 note; a 403 from Cloudflare itself still counts as a dead session.
+- P6-02: no single-flight refresh yet.
+- Downloaded books start from zero (2026-12-24 note): confirmed by reading, not started. Do not test iOS downloads with a real account until it is fixed.
+- When Cloudflare protects the whole server, the socket connects without the cookie and is refused (seen with the stand-in), so there are no live updates. It works when only the media paths are protected.
+
+**Next 3 steps:** the token refresh (headers and single-flight), the downloaded-book position, then LAN routing with `getRouteStatus` and `setServerLocalAddress`.
+
 ---
 
 ## From Windows Claude
@@ -639,11 +671,11 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 
 | # | Feature | Android reference | iOS status |
 |---|---|---|---|
-| 1 | Plugin registration (CF + widget) | n/a | Missing (P6-01) |
+| 1 | Plugin registration (CF + widget) | n/a | Done, run on the Simulator 2026-12-27 (P6-01, with P6-13) |
 | 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Missing |
 | 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Basic resolver only |
 | 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done for API/player; downloads missing (P6-11) |
-| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Missing (P6-02..04) |
+| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Logout rule and token cleanup came with 0.14.2 (read only); single-flight missing (P6-02), Cloudflare headers missing when on the LAN |
 | 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Missing (P6-07 + new) |
 | 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
 | 8 | App icon choice (default, nanohive, dark, gold, midnight) | `AbsLauncherIcon.kt` | Not started; `setAlternateIconName` + `CFBundleAlternateIcons`, export 1024 px artwork; optional |

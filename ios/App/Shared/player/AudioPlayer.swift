@@ -314,20 +314,10 @@ class AudioPlayer: NSObject {
             AbsLogger.error(message:"queueStatusObserver: FAILED \(playerItem.error?.localizedDescription ?? "")")
             NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.failed.rawValue), object: nil)
 
-            // Mirrors PlayerListener.kt's onPlayerError: probe for a stale CF session on any
-            // playback failure — a CF challenge redirect during a media request surfaces here
-            // as a generic AVPlayerItem failure, not a distinguishable error code, so this is
-            // the same "probe first, only notify if confirmed" approach Android uses rather
-            // than assuming every playback failure is CF-related.
-            let address = Store.effectiveAddress
-            if !address.isEmpty {
-                DispatchQueue.global(qos: .background).async {
-                    if AbsCfZeroTrust.doProbeCfChallenge(serverAddress: address) {
-                        AbsLogger.info(message: "AudioPlayer: CF session expired — notifying JS")
-                        AbsCfZeroTrust.notifyCfSessionExpired()
-                    }
-                }
-            }
+            // Mirrors PlayerListener.kt's onPlayerError: a CF challenge redirect during a media
+            // request surfaces here as a generic AVPlayerItem failure, not a distinguishable
+            // error code, so test the session instead of assuming the failure is CF-related.
+            AbsCfZeroTrust.checkSessionAndNotify()
         }
     }
     

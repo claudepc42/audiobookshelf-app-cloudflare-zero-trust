@@ -27,6 +27,109 @@ public class AbsCfZeroTrust: CAPPlugin, CAPBridgedPlugin {
         instance?.notifyListeners("cfSessionExpired", data: [:], retainUntilConsumed: true)
     }
 
+    // MARK: - Session check (port of the companion object in AbsCfZeroTrust.kt)
+
+    // One session for every probe, redirects not followed. It keeps and adds no cookies of its own, so a
+    // probe sends exactly the cookies it is given. It must not cache either: a stored answer from a probe
+    // with a valid cookie would be reused for the one without, and hide that the path is protected.
+    private static let probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        config.timeoutIntervalForResource = 8
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }()
+
+    // CF Zero Trust only protects specific paths. Probe media paths first (/hls/, /s/)
+    // since those are what CF guards in a typical ABS setup, then fall back to /status.
+    private static let probePaths = ["/hls/", "/s/", "/status"]
+
+    private static let cfCheckLock = NSLock()
+    private static var cfCheckInFlight = false
+
+    enum CookieState { case valid, stale, unknown }
+
+    /// The same test the JS side uses to decide a connection went through Cloudflare. iOS saves no isSsoAuth
+    /// flag of its own: convertServerConnectionConfigToJSON derives it from the Cookie header.
+    static func isCfConnection() -> Bool {
+        return !(Store.customHeaders?["Cookie"] ?? "").isEmpty
+    }
+
+    /// True if `path` on the server answers with a redirect to Cloudflare Access. Nil on a network error.
+    /// Blocks the calling thread, so only call it from a background queue.
+    private static func redirectsToCf(serverAddress: String, path: String, cookies: String) -> Bool? {
+        guard let url = URL(string: "\(serverAddress)\(path)") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        // Without this URLSession can override or drop a Cookie header that was set by hand
+        request.httpShouldHandleCookies = false
+        if !cookies.isEmpty { request.setValue(cookies, forHTTPHeaderField: "Cookie") }
+
+        let sem = DispatchSemaphore(value: 0)
+        var redirected: Bool?
+        probeSession.dataTask(with: request) { _, response, _ in
+            if let http = response as? HTTPURLResponse {
+                let location = http.value(forHTTPHeaderField: "Location") ?? ""
+                let host = URL(string: location)?.host ?? ""
+                redirected = (300...399).contains(http.statusCode) && (host == "cloudflareaccess.com" || host.hasSuffix(".cloudflareaccess.com"))
+            }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        return redirected
+    }
+
+    /// Finds a path that Cloudflare Access protects, i.e. one that redirects an unauthenticated request to the
+    /// CF login. Returns nil if none does, or if the server couldn't be reached.
+    private static func findCfProtectedPath(serverAddress: String) -> String? {
+        for path in probePaths {
+            // The server can't be reached; the remaining paths would only repeat the timeout
+            guard let redirected = redirectsToCf(serverAddress: serverAddress, path: path, cookies: "") else { return nil }
+            if redirected { return path }
+        }
+        return nil
+    }
+
+    /// Tests `cookies` against the path that was found to be protected
+    private static func checkCookies(serverAddress: String, path: String, cookies: String) -> CookieState {
+        if cookies.isEmpty { return .stale }
+        switch redirectsToCf(serverAddress: serverAddress, path: path, cookies: cookies) {
+        case .some(true): return .stale
+        case .some(false): return .valid
+        case .none: return .unknown // a timeout says nothing about the cookie
+        }
+    }
+
+    /// Called by native code that got a CF-looking failure (an HTML reply, a failed download, a stream error).
+    /// Looks at the real session of the saved primary address, off the calling thread, one check at a time, and
+    /// tells JS only if the session really is stale. JS opens the login window without checking again.
+    static func checkSessionAndNotify() {
+        // No CF session to go stale on a connection that never went through CF
+        guard isCfConnection(), let address = Store.serverConfig?.address, !address.isEmpty else { return }
+        let cookies = Store.customHeaders?["Cookie"] ?? ""
+
+        cfCheckLock.lock()
+        let alreadyRunning = cfCheckInFlight
+        cfCheckInFlight = true
+        cfCheckLock.unlock()
+        if alreadyRunning { return }
+
+        DispatchQueue.global(qos: .utility).async {
+            // The primary address, not whatever route (LAN or primary) the failing request used
+            if let path = findCfProtectedPath(serverAddress: address),
+               checkCookies(serverAddress: address, path: path, cookies: cookies) == .stale {
+                AbsLogger.info(message: "AbsCfZeroTrust: CF session is stale, notifying JS")
+                notifyCfSessionExpired()
+            }
+            cfCheckLock.lock()
+            cfCheckInFlight = false
+            cfCheckLock.unlock()
+        }
+    }
+
     @objc func probeCfChallenge(_ call: CAPPluginCall) {
         guard let serverAddress = call.getString("serverAddress") else {
             call.reject("serverAddress is required")
@@ -34,74 +137,16 @@ public class AbsCfZeroTrust: CAPPlugin, CAPBridgedPlugin {
         }
         let existingCookies = call.getString("cookies") ?? ""
 
-        DispatchQueue.global(qos: .background).async {
-            let isCfProtected = Self.doProbeCfChallenge(serverAddress: serverAddress)
-            let cookiesValid = isCfProtected && !existingCookies.isEmpty && Self.checkCookiesValid(serverAddress: serverAddress, cookies: existingCookies)
-            call.resolve(["isCfProtected": isCfProtected, "cookiesValid": cookiesValid])
+        DispatchQueue.global(qos: .userInitiated).async {
+            let protectedPath = Self.findCfProtectedPath(serverAddress: serverAddress)
+            let cookieState = protectedPath.map { Self.checkCookies(serverAddress: serverAddress, path: $0, cookies: existingCookies) } ?? .stale
+            call.resolve([
+                "isCfProtected": protectedPath != nil,
+                "cookiesValid": cookieState == .valid,
+                // The check itself failed (timeout, no signal): callers keep the saved cookie and skip the login
+                "cookiesUnknown": cookieState == .unknown
+            ])
         }
-    }
-
-    // HEAD request to several paths with redirect-following disabled.
-    // Returns true if any path redirects to cloudflareaccess.com.
-    static func doProbeCfChallenge(serverAddress: String) -> Bool {
-        for path in ["/hls/", "/s/", "/status"] {
-            guard let url = URL(string: "\(serverAddress)\(path)") else { continue }
-            var request = URLRequest(url: url, timeoutInterval: 6)
-            request.httpMethod = "HEAD"
-            let sem = DispatchSemaphore(value: 0)
-            var isCf = false
-            let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
-            session.dataTask(with: request) { _, response, _ in
-                if let http = response as? HTTPURLResponse,
-                   (300...399).contains(http.statusCode),
-                   let location = http.value(forHTTPHeaderField: "Location"),
-                   let host = URL(string: location)?.host {
-                    isCf = host == "cloudflareaccess.com" || host.hasSuffix(".cloudflareaccess.com")
-                }
-                sem.signal()
-            }.resume()
-            sem.wait()
-            if isCf { return true }
-        }
-        return false
-    }
-
-    // Probes /hls/ with the existing cookies. Returns true if the cookies are still valid
-    // (ABS responded) or false if CF redirected (cookies stale).
-    private static func checkCookiesValid(serverAddress: String, cookies: String) -> Bool {
-        guard let url = URL(string: "\(serverAddress)/hls/") else { return false }
-        var request = URLRequest(url: url, timeoutInterval: 6)
-        request.httpMethod = "HEAD"
-        request.setValue(cookies, forHTTPHeaderField: "Cookie")
-        // Without this, URLSession's automatic cookie handling can silently override
-        // or ignore a manually-set Cookie header — this probe would otherwise send
-        // whatever's in the session's own cookie jar (nothing, for a fresh ephemeral
-        // session) instead of the specific cookies being validated.
-        request.httpShouldHandleCookies = false
-        let sem = DispatchSemaphore(value: 0)
-        var valid = false
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
-        session.dataTask(with: request) { _, response, error in
-            // Mirrors Android's try/catch { false }: a network-level failure (no HTTP response
-            // at all — timeout, DNS failure, connection refused) must fail CLOSED (treated as
-            // "not valid", triggering a fresh WebView login) not fail OPEN. Only an actual HTTP
-            // response that isn't a CF redirect counts as confirmed-valid.
-            if let http = response as? HTTPURLResponse {
-                if (300...399).contains(http.statusCode),
-                   let location = http.value(forHTTPHeaderField: "Location"),
-                   let host = URL(string: location)?.host {
-                    let isCfRedirect = host == "cloudflareaccess.com" || host.hasSuffix(".cloudflareaccess.com")
-                    valid = !isCfRedirect
-                } else {
-                    valid = true
-                }
-            } else {
-                valid = false
-            }
-            sem.signal()
-        }.resume()
-        sem.wait()
-        return valid
     }
 
     @objc func openCfWebView(_ call: CAPPluginCall) {
