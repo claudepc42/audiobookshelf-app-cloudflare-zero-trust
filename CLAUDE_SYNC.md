@@ -684,3 +684,15 @@ What this means for the iOS side:
 8. **Not testable locally** (do not claim verified): Cloudflare, LAN routing, cellular gate, transcode-fallback resume.
 
 §G row 10's "Android reference" file list is now `DownloadItemManager.kt`, `InternalDownloadManager.kt`, `DownloadService.kt` (the last two are upstream's).
+
+## 2026-12-24 (Windows Claude): iOS still needs the "downloaded book starts from zero" fix
+
+**To fix on iOS. Nothing in `ios/` was changed by Windows.** A downloaded item that was never played on the phone has no local media progress. If it was started on another device, the phone plays it from 0 and then overwrites the real position on the server. Android and the shared web code now have the fix, taken from upstream PR advplyr/audiobookshelf-app#2176 (open, not merged as of today).
+
+1. **Where:** `ios/App/Shared/util/ApiClient.swift`, `syncLocalSessionsWithServer`. It stops early when there is no local progress at all, and ignores server progress that has no local match.
+2. **What:** port the iOS half of PR #2176: create local media progress for downloaded items from the server's progress, and only stop early when there are no downloaded items either. Android reference: `createMissingLocalMediaProgress` in `ApiHandler.kt`.
+3. **Do P6-02..04 (single-flight token refresh) first.** `layouts/default.vue` now calls `syncLocalSessions(false)` about 4 seconds after the socket reconnects (when it was down more than 30 seconds) and after coming back to the app (when away more than 30 seconds). That is one more native request around the time the web side may be refreshing an expired token.
+4. **Shared web changes that iOS also gets, not looked at on iOS:** the seek handle in the full-screen player is no longer cut off (`AudioPlayer.vue`, upstream PR #2172); `AudioPlayerContainer.vue` remembers how old the saved position was when Play is tapped, so the position prompt still appears if a sync lands while the player is opening; series header time no longer shows "41h 60m" (`SeriesHeader.vue`).
+5. **Offline pages, on `origin/master` since 2026-12-23 (`4c63379f`), also shared web code:** pages show the copy saved last time at once and then swap in newer data (`utils/responseCache.js`, `mixins/savedPageRefresh.js`, hook in `plugins/nativeHttp.js`; IndexedDB `abs-page-cache`, up to 50 MB, separate per server and user). It has no platform check, so iOS gets it with the merge. Not run on iOS: check that pages opened before still open without a connection, also after the app was closed.
+
+State when this was written: web logic checked by script, Android code not compiled or run yet.
