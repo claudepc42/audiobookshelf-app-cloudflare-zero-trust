@@ -163,7 +163,8 @@ export default {
 
       const total = payload.total && payload.total > entities.length ? payload.total : entities.length
       const allLoaded = !payload.total || entities.length >= payload.total
-      const durStr = allLoaded && dur > 60 ? `${Math.floor(dur / 3600)}h ${Math.round((dur % 3600) / 60)}m` : ''
+      // Round to whole minutes first, or 41:59:45 becomes "41h 60m"
+      const durStr = allLoaded && dur > 60 ? `${Math.floor(Math.round(dur / 60) / 60)}h ${Math.round(dur / 60) % 60}m` : ''
       const authStr = authors.slice(0, 2).join(', ') + (authors.length > 2 ? ` ${this.$strings.LabelAndMore}` : '')
 
       this.seriesName = seriesName
