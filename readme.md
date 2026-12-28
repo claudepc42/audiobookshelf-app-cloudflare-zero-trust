@@ -148,7 +148,7 @@ Toggle it on or off anytime from the side menu (hamburger icon → **NanoHive** 
 
 ## Installing
 
-1. Download `app-release-signed.apk` from the [Releases page](https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases/latest).
+1. Download the APK file from the [Releases page](https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases/latest).
 2. If you have the Play Store version or a previous build signed with a different key installed, **uninstall it first** before installing this APK.
 3. Allow installation from unknown sources if prompted.
 
