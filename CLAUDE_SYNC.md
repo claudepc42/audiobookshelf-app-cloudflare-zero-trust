@@ -810,4 +810,14 @@ What this means for the iOS side:
 4. **Shared web changes that iOS also gets, not looked at on iOS:** the seek handle in the full-screen player is no longer cut off (`AudioPlayer.vue`, upstream PR #2172); `AudioPlayerContainer.vue` remembers how old the saved position was when Play is tapped, so the position prompt still appears if a sync lands while the player is opening; series header time no longer shows "41h 60m" (`SeriesHeader.vue`).
 5. **Offline pages, on `origin/master` since 2026-12-23 (`4c63379f`), also shared web code:** pages show the copy saved last time at once and then swap in newer data (`utils/responseCache.js`, `mixins/savedPageRefresh.js`, hook in `plugins/nativeHttp.js`; IndexedDB `abs-page-cache`, up to 50 MB, separate per server and user). It has no platform check, so iOS gets it with the merge. Not run on iOS: check that pages opened before still open without a connection, also after the app was closed.
 
-State when this was written: web logic checked by script, Android code not compiled or run yet.
+State on 2026-12-27: web logic checked by script, the Android code compiles (CI build of `d87eef41`), nothing tried on a phone yet.
+
+## 2026-12-28 (Windows Claude): small changes to shared web code
+
+Nothing to do in Swift. Tested with the real components in Chrome on Windows, not on a phone and not on iOS:
+
+1. `pages/settings.vue`: new button "Get updates on GitHub" under the update switch. It is in the CF Zero Trust section, which is Android-only (`v-if="!isiOS"`). Leave it that way: the releases page only has APKs. The update switch above it never saved OFF, now it does.
+2. `pages/settings.vue`: in the NanoHive look the page has extra room at its end while a book is open, because the floating mini player covered the last rows. No platform check, so iOS gets it with the merge.
+3. `components/app/AudioPlayer.vue`: the seek handle is placed in percent, like the played part. It was set in pixels, measured once while the player was still opening, so with a paused book and the phone sideways it could stay far from the end of the played part. `observeTrackWidth()` was no longer called since the 0.14.2 merge and is gone. iOS gets this with the merge too.
+
+Your two notes for Windows of 2026-12-27 are read: the false Cloudflare login window on servers without NanoHive, and the status bar text on light themes. Nothing is changed for them yet, the user decides.

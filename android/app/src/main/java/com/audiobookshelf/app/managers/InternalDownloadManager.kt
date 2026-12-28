@@ -79,13 +79,27 @@ class InternalDownloadManager(
     call.enqueue(
             object : Callback {
               override fun onFailure(call: Call, e: IOException) {
-                AbsLogger.error(tag, "Download request failed for ${destinationFile.name}: ${e.message}")
-                progressCallback.onComplete(true)
+                // Not the message: it names the server's address, and logs get shared
+                AbsLogger.error(tag, "Download request failed for ${destinationFile.name}: ${e.javaClass.simpleName}")
+                progressCallback.onConnectionProblem("No answer from the server")
               }
 
               override fun onResponse(call: Call, response: Response) {
                 response.use {
                   try {
+                    // An expired Cloudflare login redirects to its login page, and that page used to be saved
+                    // as the book. The file only ever comes from the server that was asked, and is never HTML.
+                    val redirected = response.request.url.host != call.request().url.host
+                    if (redirected || (response.isSuccessful && isHtml(response))) {
+                      AbsLogger.error(tag, "Got a web page instead of ${destinationFile.name}, from ${if (redirected) "another host" else "the server's address"}")
+                      progressCallback.onWebPage(redirected)
+                      return
+                    }
+                    if (isServerUnreachable(response.code)) {
+                      AbsLogger.error(tag, "Server not reachable (HTTP ${response.code}) for ${destinationFile.name}")
+                      progressCallback.onConnectionProblem("Server not reachable (HTTP ${response.code})")
+                      return
+                    }
                     if (response.code == 401) {
                       AbsLogger.error(tag, "Download unauthorized (401) for ${destinationFile.name}")
                       progressCallback.onAuthError()
@@ -142,7 +156,12 @@ class InternalDownloadManager(
                         val buffer = ByteArray(CHUNK_SIZE)
                         var totalBytes = startingBytes
                         while (true) {
-                          val read = input.read(buffer)
+                          val read =
+                                  try {
+                                    input.read(buffer)
+                                  } catch (e: IOException) {
+                                    throw ConnectionLostException(e)
+                                  }
                           if (read < 0) break
                           if (!hasAvailableSpace())
                                   throw IOException("Download paused to preserve free storage")
@@ -169,6 +188,9 @@ class InternalDownloadManager(
                       )
                       progressCallback.onComplete(false)
                     }
+                  } catch (e: ConnectionLostException) {
+                    AbsLogger.error(tag, "Connection lost during ${destinationFile.name}: ${e.message}")
+                    progressCallback.onConnectionProblem("Connection lost")
                   } catch (e: IOException) {
                     AbsLogger.error(tag, "Could not write staging file ${destinationFile.name}: ${e.message}")
                     progressCallback.onComplete(true)
@@ -178,6 +200,19 @@ class InternalDownloadManager(
             }
     )
   }
+
+  /** Tells a broken connection apart from a file that can't be written */
+  private class ConnectionLostException(cause: IOException) : IOException(cause.message, cause)
+
+  private fun isHtml(response: Response): Boolean =
+          response.header("Content-Type")?.trimStart()?.startsWith("text/html", ignoreCase = true) == true
+
+  /**
+   * True if the answer comes from something in front of the server that couldn't reach it (a proxy's
+   * 502 to 504, Cloudflare's 520 to 530), or asks to come back later. None of these are about the file.
+   */
+  private fun isServerUnreachable(code: Int): Boolean =
+          code == 408 || code == 429 || code in 502..504 || code in 520..530
 
   private fun hasExpectedRange(response: Response, offset: Long): Boolean {
     val range = response.header("Content-Range") ?: return false

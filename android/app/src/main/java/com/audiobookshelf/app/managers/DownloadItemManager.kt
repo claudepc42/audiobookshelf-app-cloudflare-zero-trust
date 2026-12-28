@@ -2,6 +2,7 @@ package com.audiobookshelf.app.managers
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.StatFs
 import androidx.documentfile.provider.DocumentFile
@@ -12,6 +13,7 @@ import com.audiobookshelf.app.device.EndpointResolver
 import com.audiobookshelf.app.device.FolderScanner
 import com.audiobookshelf.app.models.DownloadItem
 import com.audiobookshelf.app.models.DownloadItemPart
+import com.audiobookshelf.app.plugins.AbsCfZeroTrust
 import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.server.ApiHandler
 import com.fasterxml.jackson.core.json.JsonReadFeature
@@ -54,11 +56,32 @@ class DownloadItemManager(
   var currentDownloadItemParts: MutableList<DownloadItemPart> = mutableListOf()
     private set
 
+  /** What the downloads wait for while none of them can run */
+  enum class WaitingFor { CONNECTION, CLOUDFLARE_LOGIN }
+
+  /**
+   * The pause of a server that couldn't be reached or wants a new Cloudflare login. [connection] is what the
+   * failed request was made with (see [connectionOf]); once that changes, the pause is over.
+   */
+  private class Hold(
+          val waitingFor: WaitingFor,
+          val connection: String,
+          val tries: Int,
+          val since: Long,
+          val until: Long
+  )
+
+  private val holds = mutableMapOf<String, Hold>()
+  // The login the user was asked to renew, per server, so that a later try with the same one doesn't ask again
+  private val askedToRenew = mutableMapOf<String, String>()
+  private var shownWaiting: WaitingFor? = null
+
   interface DownloadEventEmitter {
     fun onDownloadItem(downloadItem: DownloadItem)
     fun onDownloadItemPartUpdate(downloadItemPart: DownloadItemPart)
     fun onDownloadItemComplete(jsobj: JSObject)
     fun onQueueChanged(hasWork: Boolean)
+    fun onWaiting(waitingFor: WaitingFor) {}
   }
 
   interface InternalProgressCallback {
@@ -66,11 +89,17 @@ class DownloadItemManager(
     fun onProgress(totalBytesWritten: Long, progress: Long)
     fun onComplete(failed: Boolean)
     fun onAuthError()
+    /** The server couldn't be reached, or the connection broke. What was written so far is still good. */
+    fun onConnectionProblem(reason: String)
+    /** A web page came instead of the file, [redirected] if from another host. Nothing was written. */
+    fun onWebPage(redirected: Boolean)
   }
 
   @Synchronized
   fun setEventEmitter(eventEmitter: DownloadEventEmitter) {
     clientEventEmitter = eventEmitter
+    // The app was opened: try again now, and ask for a login again if that is still what's missing
+    forgetPauses()
     downloadItemQueue.forEach(clientEventEmitter::onDownloadItem)
     notifyQueueChanged()
   }
@@ -130,6 +159,11 @@ class DownloadItemManager(
     val item = downloadItemQueue.find { it.id == downloadItemId } ?: return false
     if (item.downloadItemParts.any { it in currentDownloadItemParts }) return false
     if (item.isDownloadFinished) return false
+    if (item.downloadItemParts.none { it.failed }) {
+      // Still queued or waiting. Starting over would throw away what it already has, so only try again now.
+      holds.remove(item.serverConnectionConfigId)
+      return true
+    }
     synchronized(IncompleteDownloadCleanup) {
       var resetFailed = false
       item.downloadItemParts.filter { !it.moved }.forEach { part ->
@@ -152,6 +186,7 @@ class DownloadItemManager(
 
   @Synchronized
   fun resumeWork() {
+    shownWaiting = null // the notification may be a new one
     checkUpdateDownloadQueue()
     notifyQueueChanged()
   }
@@ -183,6 +218,7 @@ class DownloadItemManager(
     }
     currentDownloadItemParts.clear()
     reservations.clear()
+    forgetPauses()
     downloadItemQueue.clear()
     notifyQueueChanged()
   }
@@ -221,7 +257,12 @@ class DownloadItemManager(
       // "Never download on cellular" was only checked when Download was tapped, so parts queued at home
       // kept going over mobile data after leaving. Hold new parts until Wi-Fi is back.
       if (cellularBlocked()) return@forEach
-      item.getNextDownloadItemParts(slots).forEach { part ->
+      // While the access token is being renewed every new part would only get another 401
+      if (item.serverConnectionConfigId in refreshingServerIds || waitingFor(item) != null) return@forEach
+      // After a pause one file is enough to find out whether the server is back (see onProgress)
+      val hold = holds[item.serverConnectionConfigId]
+      if (hold != null && runningPartsOf(item.serverConnectionConfigId).any { startedAfter(hold, it) }) return@forEach
+      item.getNextDownloadItemParts(if (hold != null) 1 else slots).forEach { part ->
         val existingFile = findSharedStorageFile(part)
         if (existingFile != null) {
           part.bytesDownloaded = existingFile.length()
@@ -247,7 +288,13 @@ class DownloadItemManager(
         }
       }
     }
-    if (hasWork()) startWatchingDownloads() else notifyQueueChanged()
+    if (hasWork()) {
+      startWatchingDownloads()
+    } else {
+      forgetPauses()
+      notifyQueueChanged()
+    }
+    showWaiting()
   }
 
   private fun startDownload(item: DownloadItem, part: DownloadItemPart) {
@@ -267,6 +314,7 @@ class DownloadItemManager(
                     DeviceManager.getServerConnectionConfig(item.serverConnectionConfigId)?.token
                             ?: DeviceManager.token
     val url = serverUrl(item, part)
+    val connection = connectionOf(item)
     noteDownloadStart(part, url)
     val handle =
             InternalDownloadManager(
@@ -294,6 +342,15 @@ class DownloadItemManager(
                                   part.bytesDownloaded = totalBytesWritten
                                   part.progress = progress
                                   part.lastUpdateTime = System.currentTimeMillis()
+                                  // The token was accepted. A long download can outlive several of them.
+                                  part.authRetryCount = 0
+                                  // The server is there and the login works. Only a part that was started after
+                                  // the pause shows that: one from before was let in earlier and just keeps coming.
+                                  val hold = holds[item.serverConnectionConfigId]
+                                  if (hold != null && startedAfter(hold, part)) {
+                                    holds.remove(item.serverConnectionConfigId)
+                                    askedToRenew.remove(item.serverConnectionConfigId)
+                                  }
                                   persist(item)
                                 }
                               }
@@ -315,6 +372,20 @@ class DownloadItemManager(
                                   handleAuthError(item, part)
                                 }
                               }
+
+                              override fun onConnectionProblem(reason: String) {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts) return
+                                  waitForServer(item, part, WaitingFor.CONNECTION, connection, reason)
+                                }
+                              }
+
+                              override fun onWebPage(redirected: Boolean) {
+                                synchronized(this@DownloadItemManager) {
+                                  if (part !in currentDownloadItemParts) return
+                                  handleWebPage(item, part, connection, redirected)
+                                }
+                              }
                             },
                             { hasAvailableSpace(part) }
                     )
@@ -333,6 +404,7 @@ class DownloadItemManager(
         val activeParts =
                 synchronized(this@DownloadItemManager) { currentDownloadItemParts.toList() }
         activeParts.forEach(::handlePartUpdate)
+        var nothingRunning = false
         synchronized(this@DownloadItemManager) {
           checkUpdateDownloadQueue()
           if (!hasWork()) {
@@ -340,8 +412,9 @@ class DownloadItemManager(
             notifyQueueChanged()
             return@launch
           }
+          nothingRunning = currentDownloadItemParts.isEmpty()
         }
-        delay(WATCH_INTERVAL_MS)
+        delay(if (nothingRunning) WAITING_INTERVAL_MS else WATCH_INTERVAL_MS)
       }
     }
   }
@@ -359,7 +432,7 @@ class DownloadItemManager(
       if (System.currentTimeMillis() - lastUpdate > STALL_TIMEOUT_MS) {
         AbsLogger.error(tag, "Download stalled: ${part.filename}")
         activeCalls.remove(part.id)?.cancel()
-        failOrRetry(item, part, "Download stalled")
+        waitForServer(item, part, WaitingFor.CONNECTION, connectionOf(item), "Download stalled")
       }
       return
     }
@@ -379,6 +452,13 @@ class DownloadItemManager(
       markTerminalFailure(item, part, "$reason after $MAX_RETRIES retries")
       return
     }
+    requeue(item, part)
+  }
+
+  /** Puts a part back in the queue. What it already has on disk stays, so the next try continues from there. */
+  private fun requeue(item: DownloadItem, part: DownloadItemPart) {
+    removeActivePart(part)
+    reservations.remove(part.destinationPath)
     part.failed = false
     part.completed = false
     part.downloadId = null
@@ -386,6 +466,128 @@ class DownloadItemManager(
     persist(item, force = true)
     clientEventEmitter.onDownloadItemPartUpdate(part)
   }
+
+  /**
+   * The server couldn't be reached, or wants a new Cloudflare login. That says nothing about the file, so it
+   * costs none of its retries. The whole server pauses, because its other files would fail the same way: longer
+   * after each try, and only until its connection or login changes. After [MAX_TRIES_WITHOUT_ANSWER] in a row
+   * it is given up on, unless another file still comes in. Without any network there are no tries to count, and
+   * a login is waited for.
+   */
+  @Synchronized
+  private fun waitForServer(
+          item: DownloadItem,
+          part: DownloadItemPart,
+          waitingFor: WaitingFor,
+          connection: String,
+          reason: String
+  ) {
+    val serverId = item.serverConnectionConfigId
+    val now = System.currentTimeMillis()
+    val last = holds[serverId]?.takeIf { it.waitingFor == waitingFor && it.connection == connection }
+    // Files that run side by side fail together, and the first of them already set the pause
+    if (last != null && now < last.until) {
+      requeue(item, part)
+      return
+    }
+    val tries = (last?.tries ?: 0) + 1
+    val isOnlyOne = runningPartsOf(serverId).none { it !== part }
+    if (waitingFor == WaitingFor.CONNECTION && tries > MAX_TRIES_WITHOUT_ANSWER && isOnlyOne) {
+      giveUpOnServer(serverId, "$reason, $MAX_TRIES_WITHOUT_ANSWER times in a row")
+      return
+    }
+    requeue(item, part)
+    val pause =
+            if (waitingFor == WaitingFor.CLOUDFLARE_LOGIN) LOGIN_PAUSE_MS
+            else min(FIRST_PAUSE_MS shl min(tries - 1, 5), MAX_PAUSE_MS)
+    holds[serverId] = Hold(waitingFor, connection, tries, now, now + pause)
+    AbsLogger.info(tag, "$reason: downloads wait up to ${pause / 1000L}s before the next try")
+
+    // Leaving or reaching home changes which address works. The player keeps track of that, but only while it
+    // is running, and a download would go on asking the home address from the road.
+    if (waitingFor == WaitingFor.CONNECTION && serverId == DeviceManager.serverConnectionConfigId) {
+      EndpointResolver.onNetworkChanged(DeviceManager.serverConnectionConfig, isOnMobileData())
+    }
+  }
+
+  /** Ends all unfinished downloads of a server. Files that are already done are kept for another try. */
+  private fun giveUpOnServer(serverConnectionConfigId: String, reason: String) {
+    holds.remove(serverConnectionConfigId)
+    downloadItemQueue.filter { it.serverConnectionConfigId == serverConnectionConfigId }.forEach { item ->
+      item.downloadItemParts.filter { !it.completed && !it.failed }.forEach { part ->
+        activeCalls.remove(part.id)?.cancel()
+        markTerminalFailure(item, part, reason)
+      }
+    }
+  }
+
+  /**
+   * A web page came instead of the file. If the server is behind Cloudflare and sent us elsewhere, its login
+   * has expired: ask the user to renew it, once, and wait for that. Any other page (the sign-in of a hotel's
+   * Wi-Fi, say) just means that the server can't be reached from here yet.
+   */
+  private fun handleWebPage(item: DownloadItem, part: DownloadItemPart, connection: String, redirected: Boolean) {
+    val serverId = item.serverConnectionConfigId
+    if (!redirected || !AbsCfZeroTrust.isCfConnection(DeviceManager.getServerConnectionConfig(serverId))) {
+      waitForServer(item, part, WaitingFor.CONNECTION, connection, "Got a web page instead of the file")
+      return
+    }
+    waitForServer(item, part, WaitingFor.CLOUDFLARE_LOGIN, connection, "The Cloudflare login has expired")
+    // The login may have been renewed while this request was on its way. The app can only renew the login of
+    // the server it is connected to; another one is asked for when the user switches to it.
+    if (connection != connectionOf(item) || serverId != DeviceManager.serverConnectionConfigId) return
+    val login = loginOf(item)
+    if (askedToRenew.put(serverId, login) != login) AbsCfZeroTrust.notifyCfSessionExpired()
+  }
+
+  /** What has to happen before this item can go on, or null if nothing is in the way */
+  private fun waitingFor(item: DownloadItem): WaitingFor? {
+    if (networkId() == null) return WaitingFor.CONNECTION
+    val hold = holds[item.serverConnectionConfigId] ?: return null
+    return hold.waitingFor.takeIf { System.currentTimeMillis() < hold.until && hold.connection == connectionOf(item) }
+  }
+
+  /** Says in the notification what the downloads are waiting for, each time that changes */
+  private fun showWaiting() {
+    val reason =
+            if (currentDownloadItemParts.isNotEmpty()) null
+            else downloadItemQueue.filter { it.getNextDownloadItemParts(1).isNotEmpty() }.firstNotNullOfOrNull { waitingFor(it) }
+    if (reason == shownWaiting) return
+    shownWaiting = reason
+    if (reason != null) clientEventEmitter.onWaiting(reason)
+  }
+
+  private fun forgetPauses() {
+    holds.clear()
+    askedToRenew.clear()
+  }
+
+  private fun runningPartsOf(serverConnectionConfigId: String): List<DownloadItemPart> =
+          downloadItemQueue.filter { it.serverConnectionConfigId == serverConnectionConfigId }
+                  .flatMap { it.downloadItemParts }
+                  .filter { it in currentDownloadItemParts }
+
+  private fun startedAfter(hold: Hold, part: DownloadItemPart): Boolean =
+          (partRuns[part.id]?.startedAt ?: 0L) >= hold.since
+
+  /** Everything a request to this item's server depends on: the network, the route and the login */
+  private fun connectionOf(item: DownloadItem): String = "${networkId()}|${serverBase(item)}|${loginOf(item)}"
+
+  private fun loginOf(item: DownloadItem): String =
+          DeviceManager.getServerConnectionConfig(item.serverConnectionConfigId)?.customHeaders.toString()
+
+  /** Differs for every network the phone connects to, also when it gets the same one back. Null without any. */
+  private fun networkId(): String? {
+    val manager = connectivityManager ?: return ""
+    return manager.activeNetwork?.toString()
+  }
+
+  private fun isOnMobileData(): Boolean =
+          connectivityManager?.let { it.getNetworkCapabilities(it.activeNetwork) }
+                  ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+
+  private val connectivityManager
+    get() = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
   /** A 401 refreshes the token for this queued item's server without consuming transfer retries. */
   @Synchronized
@@ -425,37 +627,35 @@ class DownloadItemManager(
             )
             checkUpdateDownloadQueue()
           }
-          ApiHandler.RefreshResult.Rejected -> failParkedAuthParts(serverConnectionConfigId)
-          // Parked parts are still queued, so MAX_AUTH_RETRIES bounds the reattempts.
-          ApiHandler.RefreshResult.Transient -> {
-            AbsLogger.info(
-                    tag,
-                    "Token refresh could not be completed; retrying downloads for $serverConnectionConfigId"
-            )
-            checkUpdateDownloadQueue()
-          }
+          ApiHandler.RefreshResult.Rejected ->
+                  parkedAuthParts(serverConnectionConfigId).forEach { (item, part) ->
+                    markTerminalFailure(item, part, "Unable to refresh download authorization")
+                  }
+          // No connection, or another refresh is already running. Retrying at once would use up
+          // MAX_AUTH_RETRIES within a second, so wait like for any other connection problem.
+          ApiHandler.RefreshResult.Transient ->
+                  parkedAuthParts(serverConnectionConfigId).forEach { (item, part) ->
+                    part.authRetryCount -= 1
+                    waitForServer(item, part, WaitingFor.CONNECTION, connectionOf(item), "Token refresh could not be completed")
+                  }
         }
       }
     }
   }
 
-  @Synchronized
-  private fun failParkedAuthParts(serverConnectionConfigId: String) {
-    downloadItemQueue.toList().forEach { item ->
-      if (item.serverConnectionConfigId != serverConnectionConfigId) return@forEach
-      item.downloadItemParts
-              .filter {
-                it.authRetryCount > 0 &&
-                        !it.completed &&
-                        !it.failed &&
-                        it.downloadId == null &&
-                        it !in currentDownloadItemParts
-              }
-              .forEach { part ->
-                markTerminalFailure(item, part, "Unable to refresh download authorization")
-              }
-    }
-  }
+  /** The parts that got a 401 and wait for a new access token */
+  private fun parkedAuthParts(serverConnectionConfigId: String): List<Pair<DownloadItem, DownloadItemPart>> =
+          downloadItemQueue.filter { it.serverConnectionConfigId == serverConnectionConfigId }.flatMap { item ->
+            item.downloadItemParts
+                    .filter {
+                      it.authRetryCount > 0 &&
+                              !it.completed &&
+                              !it.failed &&
+                              it.downloadId == null &&
+                              it !in currentDownloadItemParts
+                    }
+                    .map { part -> item to part }
+          }
 
   @Synchronized
   private fun markTerminalFailure(item: DownloadItem, part: DownloadItemPart, reason: String) {
@@ -471,7 +671,23 @@ class DownloadItemManager(
     persist(item, force = true)
     IncompleteDownloadCleanup.schedule(context, item)
     clientEventEmitter.onDownloadItemPartUpdate(part)
+    reportIfItemFailed(item)
     notifyQueueChanged()
+  }
+
+  /** Tells the user that an item failed, once none of its files can go on. Without this it just disappears. */
+  private fun reportIfItemFailed(item: DownloadItem) {
+    val failedParts = item.downloadItemParts.count { it.failed }
+    if (failedParts == 0 || item.downloadItemParts.any { !it.moved && !it.failed }) return
+    AbsLogger.error(tag, "Download of \"${item.itemTitle}\" failed: $failedParts of ${item.downloadItemParts.size} files")
+    clientEventEmitter.onDownloadItemComplete(
+            JSObject().apply {
+              put("libraryItemId", item.id)
+              put("localFolderId", item.localFolder.id)
+              put("failedParts", failedParts)
+              put("totalParts", item.downloadItemParts.size)
+            }
+    )
   }
 
   private fun finalizeInternalFile(item: DownloadItem, part: DownloadItemPart) {
@@ -565,6 +781,7 @@ class DownloadItemManager(
     removeActivePart(part)
     persist(item, force = true)
     checkDownloadItemFinished(item)
+    reportIfItemFailed(item)
   }
 
   @Synchronized
@@ -792,17 +1009,17 @@ class DownloadItemManager(
    */
   private fun serverUrl(item: DownloadItem, part: DownloadItemPart): String {
     val rawCover = if (part.serverPath.endsWith("/cover")) "?raw=1" else ""
-    val base =
-            if (item.serverConnectionConfigId == DeviceManager.serverConnectionConfigId) DeviceManager.serverAddress
-            else item.serverAddress
-    return "$base${part.serverPath}$rawCover"
+    return "${serverBase(item)}${part.serverPath}$rawCover"
   }
+
+  private fun serverBase(item: DownloadItem): String =
+          if (item.serverConnectionConfigId == DeviceManager.serverConnectionConfigId) DeviceManager.serverAddress
+          else item.serverAddress
 
   private fun cellularBlocked(): Boolean {
     val setting = DeviceManager.deviceData.deviceSettings?.downloadUsingCellular
     if (setting != DownloadUsingCellularSetting.NEVER) return false
     // Asked directly: the player service's own flag is only kept up to date while it is running
-    val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     return connectivityManager?.isActiveNetworkMetered == true
   }
 
@@ -846,7 +1063,7 @@ class DownloadItemManager(
     val run = partRuns.remove(part.id) ?: return
     val seconds = maxOf(1L, (System.currentTimeMillis() - run.startedAt) / 1000)
     val mb = part.bytesDownloaded / 1_048_576.0
-    val state = if (part.failed) "FAILED" else "finished"
+    val state = if (part.completed) "finished" else if (part.failed) "FAILED" else "interrupted"
     AbsLogger.info(tag, "Download of \"${part.filename}\" $state: ${"%.1f".format(mb)} MB in ${seconds}s (${"%.1f".format(mb / seconds)} MB/s) on the ${run.route}")
   }
 
@@ -854,6 +1071,13 @@ class DownloadItemManager(
     const val APP_MANAGED_DOWNLOAD_ID = -1L
     const val MAX_SIMULTANEOUS_DOWNLOADS = 3
     const val WATCH_INTERVAL_MS = 1_000L
+    const val WAITING_INTERVAL_MS = 3_000L
+    // Pauses while a server can't be reached: 2, 4, 8, 16, 32 and then 60 seconds
+    const val FIRST_PAUSE_MS = 2_000L
+    const val MAX_PAUSE_MS = 60_000L
+    const val MAX_TRIES_WITHOUT_ANSWER = 30 // about half an hour
+    // Only a fallback, for when the old login is let in again: a new login ends the pause at once
+    const val LOGIN_PAUSE_MS = 5L * 60_000L
     const val STALL_TIMEOUT_MS = 60_000L
     const val MAX_RETRIES = 5
     const val MAX_AUTH_RETRIES = 2
