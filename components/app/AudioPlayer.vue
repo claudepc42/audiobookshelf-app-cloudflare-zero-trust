@@ -628,9 +628,9 @@ export default {
         this.$refs.bufferedTrack.style.width = bufferedPercentWidth + '%'
       }
 
-      if (this.$refs.trackCursor && this.$refs.track) {
-        const trackWidth = this.$refs.track.clientWidth
-        this.$refs.trackCursor.style.left = Math.round(percentDone * trackWidth) - 14 + 'px'
+      if (this.$refs.trackCursor) {
+        // In percent like the played part: the bar changes width while the player opens or the phone turns
+        this.$refs.trackCursor.style.left = `calc(${playedPercent}% - 14px)`
       }
 
       if (this.playerSettings.useChapterTrack) {
@@ -982,21 +982,6 @@ export default {
         this.measureAndUpdateTrackWidth()
       })
     },
-    // The progress bar is a different width in the mini player than in the full screen player, and its
-    // width was only measured when playback started (in the mini player). Opening the full screen player
-    // left the fill scaled to the narrower bar, so it stopped short of the end. Measure again whenever
-    // the bar changes size.
-    observeTrackWidth() {
-      if (this.trackResizeObserver || !this.$refs.track || typeof ResizeObserver === 'undefined') return
-      this.trackResizeObserver = new ResizeObserver(() => {
-        const width = this.$refs.track?.clientWidth
-        if (!width || width === this.trackWidth) return
-        this.trackWidth = width
-        this.updateTrack()
-        this.updateReadyTrack()
-      })
-      this.trackResizeObserver.observe(this.$refs.track)
-    },
     onPlaybackClosed() {
       this.endPlayback()
     },
@@ -1114,7 +1099,6 @@ export default {
       document.removeEventListener('orientationchange', this.screenOrientationChange)
     }
     window.removeEventListener('resize', this.screenOrientationChange)
-    if (this.trackResizeObserver) this.trackResizeObserver.disconnect()
 
     if (this.playbackSession) {
       console.log('[AudioPlayer] Before destroy closing playback')
