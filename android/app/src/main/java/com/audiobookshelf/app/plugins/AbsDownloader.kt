@@ -35,7 +35,8 @@ class AbsDownloader : Plugin() {
       notifyListeners("onDownloadItemPartUpdate", JSObject(jacksonMapper.writeValueAsString(downloadItemPart)))
     }
     override fun onDownloadItemComplete(jsobj:JSObject) {
-      notifyListeners("onItemDownloadComplete", jsobj)
+      // A failure is kept until the web side listens: nothing else shows that a download failed while the app was closed
+      notifyListeners("onItemDownloadComplete", jsobj, jsobj.has("failedParts"))
     }
     override fun onQueueChanged(hasWork: Boolean) {
       notifyListeners("onQueueChanged", JSObject().put("hasWork", hasWork))
@@ -61,6 +62,8 @@ class AbsDownloader : Plugin() {
             call.getString("preparing") ?: "Preparing downloads",
             call.getString("downloadingFile") ?: "Downloading {0}",
             call.getString("waitingForStorage") ?: "Waiting for available storage",
+            call.getString("waitingForConnection") ?: "Waiting for a connection",
+            call.getString("waitingForLogin") ?: "Waiting for your Cloudflare login. Open the app to sign in.",
             call.getString("downloads") ?: "Downloads",
             call.getString("cancel") ?: "Cancel")
     call.resolve()

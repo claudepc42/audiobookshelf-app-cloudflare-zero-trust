@@ -12,7 +12,9 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.audiobookshelf.app.R
+import com.audiobookshelf.app.managers.DownloadItemManager
 import com.audiobookshelf.app.models.DownloadItemPart
+import com.audiobookshelf.app.plugins.AbsLogger
 
 /** Android-owned foreground lifecycle for transfers that must outlive the WebView and Activity. */
 class DownloadService : Service() {
@@ -51,11 +53,32 @@ class DownloadService : Service() {
     (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification)
   }
 
+  fun onWaiting(waitingFor: DownloadItemManager.WaitingFor) {
+    val strings = DownloadServiceHost.notificationStrings(this)
+    val text =
+            when (waitingFor) {
+              DownloadItemManager.WaitingFor.CONNECTION -> strings.waitingForConnection
+              DownloadItemManager.WaitingFor.CLOUDFLARE_LOGIN -> strings.waitingForLogin
+            }
+    (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification(text))
+  }
+
   fun onQueueChanged(hasWork: Boolean) {
-    if (!hasWork) {
-      stopForeground(STOP_FOREGROUND_REMOVE)
-      stopSelf()
-    }
+    if (!hasWork) stop()
+  }
+
+  /**
+   * Android 15 and later allow this kind of service 6 hours in the background, and crash the app if it goes on
+   * after that. The queue is saved, so what is left continues when the app is opened.
+   */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    AbsLogger.info("DownloadService", "Android's time limit for downloads in the background is reached, stopping until the app is opened")
+    stop()
+  }
+
+  private fun stop() {
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
   }
 
   private fun startForegroundWithType(text: String) {
@@ -70,7 +93,11 @@ class DownloadService : Service() {
   private fun notification(text: String, progress: Int = 0, determinate: Boolean = false): Notification {
     val cancelIntent = PendingIntent.getService(
             this, 1, Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL), pendingIntentFlags())
+    val openAppIntent = packageManager.getLaunchIntentForPackage(packageName)?.let {
+      PendingIntent.getActivity(this, 2, it, pendingIntentFlags())
+    }
     return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentIntent(openAppIntent)
             .setSmallIcon(R.drawable.icon)
             .setContentTitle(DownloadServiceHost.notificationStrings(this).downloads)
             .setContentText(text)

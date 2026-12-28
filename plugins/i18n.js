@@ -62,6 +62,8 @@ function syncDownloadNotificationStrings() {
     preparing: Vue.prototype.$strings.MessagePreparingDownloads,
     downloadingFile: Vue.prototype.$strings.MessageDownloadingFile,
     waitingForStorage: Vue.prototype.$strings.MessageWaitingForAvailableStorage,
+    waitingForConnection: Vue.prototype.$strings.MessageWaitingForConnection,
+    waitingForLogin: Vue.prototype.$strings.MessageWaitingForCloudflareLogin,
     downloads: Vue.prototype.$strings.HeaderDownloads,
     cancel: Vue.prototype.$strings.ButtonCancel
   }).catch((error) => console.warn('Failed to update download notification strings', error))

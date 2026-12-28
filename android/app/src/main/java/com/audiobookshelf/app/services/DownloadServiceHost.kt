@@ -25,6 +25,8 @@ object DownloadServiceHost {
           val preparing: String,
           val downloadingFile: String,
           val waitingForStorage: String,
+          val waitingForConnection: String,
+          val waitingForLogin: String,
           val downloads: String,
           val cancel: String
   )
@@ -74,6 +76,8 @@ object DownloadServiceHost {
       deferredCompletions.toList().also { deferredCompletions.clear() }
     }
     completions.forEach(bridgeEmitter::onDownloadItemComplete)
+    // Android stopped the service while downloads were left (see DownloadService.onTimeout)
+    if (service == null && restoreJob?.isCompleted == true && manager?.hasWork() == true) startService(context)
   }
 
   @Synchronized
@@ -126,6 +130,8 @@ object DownloadServiceHost {
           preparing: String,
           downloadingFile: String,
           waitingForStorage: String,
+          waitingForConnection: String,
+          waitingForLogin: String,
           downloads: String,
           cancel: String
   ) {
@@ -134,6 +140,8 @@ object DownloadServiceHost {
             .putString(KEY_PREPARING, preparing)
             .putString(KEY_DOWNLOADING_FILE, downloadingFile)
             .putString(KEY_WAITING_FOR_STORAGE, waitingForStorage)
+            .putString(KEY_WAITING_FOR_CONNECTION, waitingForConnection)
+            .putString(KEY_WAITING_FOR_LOGIN, waitingForLogin)
             .putString(KEY_DOWNLOADS, downloads)
             .putString(KEY_CANCEL, cancel)
             .apply()
@@ -147,6 +155,10 @@ object DownloadServiceHost {
                     ?: DEFAULT_DOWNLOADING_FILE,
             preferences.getString(KEY_WAITING_FOR_STORAGE, DEFAULT_WAITING_FOR_STORAGE)
                     ?: DEFAULT_WAITING_FOR_STORAGE,
+            preferences.getString(KEY_WAITING_FOR_CONNECTION, DEFAULT_WAITING_FOR_CONNECTION)
+                    ?: DEFAULT_WAITING_FOR_CONNECTION,
+            preferences.getString(KEY_WAITING_FOR_LOGIN, DEFAULT_WAITING_FOR_LOGIN)
+                    ?: DEFAULT_WAITING_FOR_LOGIN,
             preferences.getString(KEY_DOWNLOADS, DEFAULT_DOWNLOADS) ?: DEFAULT_DOWNLOADS,
             preferences.getString(KEY_CANCEL, DEFAULT_CANCEL) ?: DEFAULT_CANCEL)
   }
@@ -201,6 +213,7 @@ object DownloadServiceHost {
       bridgeEmitter.onQueueChanged(hasWork)
       service?.onQueueChanged(hasWork)
     }
+    override fun onWaiting(waitingFor: DownloadItemManager.WaitingFor) { service?.onWaiting(waitingFor) }
   }
 
   private object NoopEmitter : DownloadItemManager.DownloadEventEmitter {
@@ -214,11 +227,15 @@ object DownloadServiceHost {
   private const val KEY_PREPARING = "preparing"
   private const val KEY_DOWNLOADING_FILE = "downloading_file"
   private const val KEY_WAITING_FOR_STORAGE = "waiting_for_storage"
+  private const val KEY_WAITING_FOR_CONNECTION = "waiting_for_connection"
+  private const val KEY_WAITING_FOR_LOGIN = "waiting_for_login"
   private const val KEY_DOWNLOADS = "downloads"
   private const val KEY_CANCEL = "cancel"
   private const val DEFAULT_PREPARING = "Preparing downloads"
   private const val DEFAULT_DOWNLOADING_FILE = "Downloading {0}"
   private const val DEFAULT_WAITING_FOR_STORAGE = "Waiting for available storage"
+  private const val DEFAULT_WAITING_FOR_CONNECTION = "Waiting for a connection"
+  private const val DEFAULT_WAITING_FOR_LOGIN = "Waiting for your Cloudflare login. Open the app to sign in."
   private const val DEFAULT_DOWNLOADS = "Downloads"
   private const val DEFAULT_CANCEL = "Cancel"
   private const val TAG = "DownloadServiceHost"
