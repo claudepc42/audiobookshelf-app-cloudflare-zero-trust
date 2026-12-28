@@ -34,6 +34,8 @@ class PlaybackSession: Object, Codable, Deletable {
     @Persisted var serverUpdatedAt: Double = 0
     
     var isLocal: Bool { self.localLibraryItem != nil }
+    // serverUpdatedAt is the updatedAt of what the server has. A new session has nothing to send yet.
+    var hasUnsentChanges: Bool { (self.updatedAt ?? 0) > self.serverUpdatedAt }
     var mediaPlayer: String { "AVPlayer" }
     var deviceInfo: [String: String?]? {
         var systemInfo = utsname()
@@ -100,10 +102,11 @@ class PlaybackSession: Object, Codable, Deletable {
         self.serverConnectionConfigId = serverConnectionConfigId
         self.serverAddress = serverAddress
         self.isActiveSession = true
+        self.serverUpdatedAt = updatedAt ?? 0
     }
     
     private enum CodingKeys : String, CodingKey {
-        case id, userId, libraryItemId, episodeId, mediaType, mediaMetadata, chapters, displayTitle, displayAuthor, coverPath, duration, playMethod, mediaPlayer, deviceInfo, startedAt, updatedAt, timeListening, audioTracks, currentTime, libraryItem, localLibraryItem, serverConnectionConfigId, serverAddress, isLocal, localMediaProgressId
+        case id, userId, libraryItemId, episodeId, mediaType, mediaMetadata, chapters, displayTitle, displayAuthor, coverPath, duration, playMethod, mediaPlayer, deviceInfo, startedAt, updatedAt, timeListening, audioTracks, currentTime, libraryItem, localLibraryItem, serverConnectionConfigId, serverAddress, isLocal, localMediaProgressId, localEpisodeId
     }
     
     override init() {}
@@ -166,6 +169,9 @@ class PlaybackSession: Object, Codable, Deletable {
         try container.encode(serverAddress, forKey: .serverAddress)
         try container.encode(isLocal, forKey: .isLocal)
         try container.encode(localMediaProgressId, forKey: .localMediaProgressId)
+        // A downloaded episode keeps the server's id on iOS. Without this the web side finds the progress of
+        // whichever downloaded episode of the podcast comes first.
+        try container.encode(isLocal ? episodeId : nil, forKey: .localEpisodeId)
     }
 }
 

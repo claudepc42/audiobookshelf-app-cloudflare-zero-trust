@@ -241,6 +241,58 @@ Also run: 136 seconds of playback with access tokens that expire after 30 second
 
 **Next 3 steps:** the downloaded-book position (2026-12-24 note), LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position.
 
+### 2026-12-28: downloaded books keep their place
+
+Same tools as on 2026-12-27. iOS files only (`ApiClient.swift`, `Database.swift`, `AudioPlayer.swift`, `PlayerHandler.swift`, `PlayerProgress.swift`, `PlaybackSession.swift`, `LocalLibraryItem.swift`, `LocalMediaProgress.swift`), no shared web files, nothing under `android/`. The two parts of 2026-12-27 are `0ea25c1e` (token refresh) and `18cb3a87` (progress saves).
+
+**The 2026-12-24 note is done for iOS.** The sync creates local media progress from the server's for downloads that have none, per server and per episode, like `createMissingLocalMediaProgress` in `ApiHandler.kt`. Different from upstream PR #2176: check and write are one transaction, local progress is read after the server has answered, and saved sessions are still sent when `/api/me` fails (as in `AbsDatabase.kt`). A finished item starts from the beginning, as in `LocalLibraryItem.kt`. The PR leaves that out, and such a book would have started at its very end.
+
+**That alone did not keep the place.** iOS lost it in more ways, each confirmed by a test:
+
+1. **The start position was saved and sent the moment Play was pressed.** The question "Different position on the server" then came after the server was already overwritten, or not at all. Now like `MediaProgressSyncer.kt`: first save after 15 seconds, nothing when playback stops within a second, nothing while paused. Closing a paused book, or unplugging headphones while paused, used to send the old position as new.
+2. **Play tapped while the app was still connecting:** the first sync deleted the session that was playing. From then on nothing was saved, the clock showed 0:00, and pause then play did nothing. Open sessions stay now, and left-over ones are recognised at launch instead.
+3. **No `localEpisodeId` in the session JSON:** the web side then took the progress of the podcast's first downloaded episode and wrote the open episode's position into it.
+4. **A download of another account** wrote into the account that was logged in. It now waits for its own (`isConnectedToSameServer` in Kotlin).
+5. **Deleted and downloaded again:** downloads get a new id on iOS, so the old progress stayed and received the updates. It goes with the download now, and `cleanLocalMediaProgress` runs at launch as on Android.
+6. **My change of 2026-12-27 made the save on the phone wait for the server.** The phone saves at once now, only the sending waits its turn. A session counts as sent when the server has confirmed it, not when the request starts.
+
+Also fixed in the same code: after skipping to another file the player was marked as paused while playing, so its time no longer counted. After the end of a book the open player kept counting. When the app was killed while streaming, only the unsent rest of the listening time was kept. While a book loads or jumps, the player now reports where it is going, as ExoPlayer does.
+
+**Run on the Simulator, before and after,** with server 3.0.1 behind the local Cloudflare stand-in:
+
+| Situation | Before | After |
+|---|---|---|
+| Download never played on the phone, 15:00 on another device | starts at 0:00, server overwritten | starts at 15:00 |
+| The same with a podcast episode | same | right |
+| Play tapped while connecting, server further ahead | no question, server overwritten | question, continues at the chosen position |
+| Play tapped while connecting, then listening on | nothing saved after the first sync | saved |
+| Paused in the open player, listened elsewhere, Play again (the check takes 0.7 s) | no question, server overwritten | question |
+| Paused, listened elsewhere, then closed or paused again | server overwritten | untouched |
+| Book played to the end, Play again | starts at the end | starts at the beginning |
+| Two downloaded episodes, back in the app | episode 1 gets episode 2's position | untouched |
+| Download of another account | written to the logged-in account | saved to its own account |
+| Deleted and downloaded again, listened elsewhere | keeps the old position | gets the server's |
+| Server takes 25 s to answer, pause, quit the app | the last 18 s are lost | kept |
+| Skip to another file, 40 s in total | 5 s counted | 40 s |
+| Last 20 s of a book, player left open for 40 s | 62 s counted | 20 s |
+| App killed after 40 s of streaming | 15 s counted | 30 s |
+
+Also run: listening without a connection is kept and sent later, an item without any progress, an ebook position, double speed, the change from one file to the next, 24 quick jumps between files, a live connection that was gone for 30 seconds, a download deleted during the sync, and all refresh and listening-time tests of 2026-12-27 again on this build.
+
+**Only read, not run:** the lock screen buttons (they use the same "is playing" flag that was wrong after a skip to another file), real headphones (tested as a second pause), the real Cloudflare, a real iPhone.
+
+**For the Windows side (shared web code, nothing changed):**
+1. The pause that comes with the position question saves the phone's position on the server when it comes more than a second after Play. Until the question is answered, other devices start from there. `MediaProgressSyncer.pause` does the same on Android (read only).
+2. After coming back to the app, `layouts/default.vue` syncs only when the socket is connected or reconnects. An iPhone behind Cloudflare has no socket, so a download gets a newer position only at the next app start. The question still covers it (run). `if (this.socketConnected || this.$platform === 'ios')` would fix that. Left alone because of the theme work.
+
+**Open on iOS:**
+- The app never reports `ENDED`, so `checkAutoplayNext` can't start (read only).
+- Pause is ignored while a book is still loading (run).
+- A phone call counts as listening, because an interruption isn't treated as a pause (read only).
+- Progress goes out every 15 seconds on cellular too, Android waits 60 (read only).
+
+**Next 3 steps:** LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position and `ENDED`, then the downloads (P6-11, P6-16).
+
 ---
 
 ## From Windows Claude
@@ -713,8 +765,8 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 | 9 | Session History: capped, one writer, only sent while open | `MediaEventManager.kt` | Sends full history every 15 s (P6-24) |
 | 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Missing (P6-16) |
 | 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` | Sources only, no target (P6-20) |
-| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Check `PlayerProgress.swift` |
-| 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue` | Shared JS; verify iOS local-play path |
+| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Missing: every 15 s on any network (read only) |
+| 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue`, `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-28 |
 | 14 | Log redaction and volume | `AbsLogger.kt` | Check `Logger.swift` (P6-17 timestamp units) |
 | 15 | Cast / Android Auto | Android only | Not applicable |
 

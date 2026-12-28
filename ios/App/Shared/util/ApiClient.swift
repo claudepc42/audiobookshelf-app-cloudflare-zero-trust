@@ -7,6 +7,7 @@
 
 import Foundation
 import Alamofire
+import RealmSwift
 
 class ApiClient {
     private static let secureStorage = SecureStorage()
@@ -580,6 +581,10 @@ class ApiClient {
             // Set server connection info on the session
             session.serverConnectionConfigId = Store.serverConfig!.id
             session.serverAddress = Store.effectiveAddress
+            // It arrives with the server's time, from here on the phone's clock counts. Nothing to send yet.
+            let now = Date().timeIntervalSince1970 * 1000
+            session.updatedAt = now
+            session.serverUpdatedAt = now
             
             callback(session)
         }
@@ -614,22 +619,43 @@ class ApiClient {
         }
     }
     
+    // Downloaded items start from local media progress, so without it they would start from the beginning
+    // and then overwrite the server progress
+    private static func createMissingLocalMediaProgress(localLibraryItems: [LocalLibraryItem], mediaProgress: MediaProgress) throws {
+        guard let localLibraryItem = localLibraryItems.first(where: { $0.libraryItemId == mediaProgress.libraryItemId }) else { return }
+        let episode = localLibraryItem.getPodcastEpisode(episodeId: mediaProgress.episodeId)
+        if (localLibraryItem.isPodcast && episode == nil) { return }
+
+        let localMediaProgress = LocalMediaProgress(localLibraryItem: localLibraryItem, episode: episode, progress: mediaProgress)
+        let realm = try Realm()
+        let isCreated = try realm.write { () -> Bool in
+            // Playback can have saved local media progress by now, and the download can have been deleted
+            guard realm.object(ofType: LocalMediaProgress.self, forPrimaryKey: localMediaProgress.id) == nil,
+                  realm.object(ofType: LocalLibraryItem.self, forPrimaryKey: localLibraryItem.id) != nil else { return false }
+            realm.add(localMediaProgress)
+            return true
+        }
+        if (isCreated) {
+            AbsLogger.info(message: "syncLocalSessionsWithServer: Created local media progress \(localMediaProgress.id) from server media progress (currentTime=\(mediaProgress.currentTime))")
+        }
+    }
+
     public static func syncLocalSessionsWithServer(isFirstSync: Bool) async {
+        guard let serverId = Store.serverConfig?.id else { return }
         do {
-            // Sync server progress with local media progress
-            let localMediaProgressList = Database.shared.getAllLocalMediaProgress().filter {
-                $0.serverConnectionConfigId == Store.serverConfig?.id
-            }.map { $0.freeze() }
-            AbsLogger.info(message: "syncLocalSessionsWithServer: Found \(localMediaProgressList.count) local media progress for server")
-            
-            if (localMediaProgressList.isEmpty) {
+            // Sync server progress with local media progress. A downloaded item has none until it is played on this device
+            if (!Database.shared.getLocalLibraryItems().contains { $0.serverConnectionConfigId == serverId }) {
                 AbsLogger.info(message: "syncLocalSessionsWithServer: No local progress to sync")
-            } else {
-                let currentUser = await ApiClient.getCurrentUser()
-                guard let currentUser = currentUser else {
-                    AbsLogger.info(message: "syncLocalSessionsWithServer: No User")
-                    return
-                }
+            } else if let currentUser = await ApiClient.getCurrentUser() {
+                // Read after the server has answered, playback can have saved a newer position in the meantime
+                let localLibraryItems = Database.shared.getLocalLibraryItems().filter {
+                    $0.serverConnectionConfigId == serverId
+                }.map { $0.freeze() }
+                let localMediaProgressList = Database.shared.getAllLocalMediaProgress().filter {
+                    $0.serverConnectionConfigId == serverId
+                }.map { $0.freeze() }
+                AbsLogger.info(message: "syncLocalSessionsWithServer: Found \(localMediaProgressList.count) local media progress for server")
+
                 try currentUser.mediaProgress.forEach { mediaProgress in
                     let localMediaProgress = localMediaProgressList.first { lmp in
                         if (lmp.episodeId != nil) {
@@ -645,28 +671,35 @@ class ApiClient {
                         }
                     } else if (localMediaProgress != nil) {
                         AbsLogger.info(message: "syncLocalSessionsWithServer: Local progress for \(localMediaProgress!.id) is more recent then server progress")
+                    } else {
+                        try createMissingLocalMediaProgress(localLibraryItems: localLibraryItems, mediaProgress: mediaProgress)
                     }
                 }
+            } else {
+                // Saved sessions are still sent below, same as in AbsDatabase.kt
+                AbsLogger.error(message: "syncLocalSessionsWithServer: Failed to load user from server")
             }
             
             // Send saved playback sessions to server and remove them from db
             let playbackSessions = Database.shared.getAllPlaybackSessions().filter {
-                $0.serverConnectionConfigId == Store.serverConfig?.id
+                $0.serverConnectionConfigId == serverId
             }.map { $0.freeze() }
             AbsLogger.info(message: "syncLocalSessionsWithServer: Found \(playbackSessions.count) playback sessions for server (first sync: \(isFirstSync))")
-            if (!playbackSessions.isEmpty) {
-                let success = await ApiClient.reportAllLocalPlaybackSessions(playbackSessions)
-                if (success) {
-                    // Remove sessions from db
-                    try playbackSessions.forEach { session in
-                        AbsLogger.info(message: "syncLocalSessionsWithServer: Handling \(session.displayTitle ?? "") (\(session.id)) \(session.isActiveSession)")
-                        // On first sync then remove all sessions
-                        if (!session.isActiveSession || isFirstSync) {
-                            if let session = session.thaw() {
-                                try session.delete()
-                            }
-                        }
-                    }
+
+            // The active session is open in the player, which keeps saving in it, so that one must stay
+            for session in playbackSessions where session.isActiveSession {
+                await PlayerProgress.shared.send(session, rateLimit: false)
+            }
+
+            let closedSessions = playbackSessions.filter { !$0.isActiveSession }
+            let unsentSessions = closedSessions.filter { $0.hasUnsentChanges }
+            var success = true
+            if (!unsentSessions.isEmpty) { success = await ApiClient.reportAllLocalPlaybackSessions(unsentSessions) }
+            if (success) {
+                // Remove sessions from db
+                try closedSessions.forEach { session in
+                    AbsLogger.info(message: "syncLocalSessionsWithServer: Handling \(session.displayTitle ?? "") (\(session.id))")
+                    try session.thaw()?.delete()
                 }
             }
         } catch {

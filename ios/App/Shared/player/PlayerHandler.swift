@@ -143,8 +143,9 @@ class PlayerHandler {
     private static func cleanupOldSessions(currentSessionId: String?) {
         do {
             let realm = try Realm()
+            // Also those of another server, a download plays without a connection to its own
             let oldSessions = realm.objects(PlaybackSession.self) .where({
-                $0.isActiveSession == true && $0.serverConnectionConfigId == Store.serverConfig?.id
+                $0.isActiveSession == true
             })
             try realm.write {
                 for s in oldSessions {
@@ -169,34 +170,20 @@ class PlayerHandler {
     /// terminal history event carrying that sync's real result.
     ///
     /// Matches MediaProgressSyncer.kt's stop()/pause() flow: sync first, then fire the event
-    /// with whatever result came back — rather than firing the event immediately (with no
-    /// data) and syncing as an unrelated side effect afterward, which is what this used to do
-    /// via AudioPlayer.pause()'s own async sync running after destroy() had already cleared
-    /// PlayerHandler.player. The session is frozen and captured here, before destroy() runs
-    /// and before the async sync below, since: (a) Realm objects are thread-confined and can't
-    /// cross into the Task unfrozen, and (b) the sync's own "delete session after a successful
-    /// sync of a no-longer-active session" cleanup (PlayerProgress.swift) can remove the live
-    /// Realm row before this continuation resumes — a frozen snapshot stays valid regardless,
-    /// so the event no longer silently vanishes depending on how that race lands.
+    /// with whatever result came back. The position is saved before the player is gone. The event
+    /// uses that saved (frozen) session: send() removes the live one once the server has it.
     private static func resetPlayer(firing eventKind: TerminalEventKind) {
         guard let currentPlayer = player else { return }
 
-        let session = currentPlayer.getPlaybackSession()?.freeze()
         let wasPlaying = currentPlayer.isPlaying()
-        let currentTime = currentPlayer.getCurrentTime()
+        let session = currentPlayer.savePosition(listeningSince: currentPlayer.unsavedListeningSince)
 
         currentPlayer.destroy()
         player = nil
 
         guard let session = session else { return }
         Task {
-            var syncResult: MediaSyncResult? = nil
-            if let currentTime = currentTime {
-                // player has already been torn down above, so PlayerHandler.getPlaybackSession()
-                // (which reads PlayerHandler.player) would resolve to nil here — pass the
-                // captured session's id explicitly so the sync resolves it directly instead.
-                syncResult = await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: wasPlaying, isStopping: true, sessionId: session.id)
-            }
+            let syncResult = await PlayerProgress.shared.send(session, rateLimit: false)
             switch eventKind {
             case .stop:
                 MediaEventManager.stopEvent(session, syncResult: syncResult)

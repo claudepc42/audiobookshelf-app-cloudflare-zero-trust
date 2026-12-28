@@ -16,6 +16,8 @@ class Database {
     private init() {
       do {
         try cleanExpiredLogs()
+        try cleanLocalMediaProgress()
+        try closeLeftOverSessions()
       } catch {
           debugPrint(error)
       }
@@ -270,6 +272,7 @@ class Database {
     public func getAllLocalMediaProgress() -> [LocalMediaProgress] {
         do {
             let realm = try Realm()
+            realm.refresh() // The sync with the server writes from another thread
             return Array(realm.objects(LocalMediaProgress.self))
         } catch {
             debugPrint(error)
@@ -281,6 +284,7 @@ class Database {
     public func getLocalMediaProgress(localMediaProgressId: String) -> LocalMediaProgress? {
         do {
             let realm = try Realm()
+            realm.refresh() // Playback starts from here, so it must not be an old copy
             return realm.object(ofType: LocalMediaProgress.self, forPrimaryKey: localMediaProgressId)
         } catch {
             debugPrint(error)
@@ -353,5 +357,21 @@ class Database {
         try realm.write {
             realm.delete(realm.objects(LogEntry.self).filter("timestamp < %@", keepLogCutoffMs))
         }
+    }
+
+    // Remove any local media progress where the local media item is not found, same as DbManager.kt. Downloads get a new
+    // id each time, so progress left over from a deleted one would receive the updates meant for the new one.
+    private func cleanLocalMediaProgress() throws {
+        let realm = try Realm()
+        let localLibraryItemIds = Set(realm.objects(LocalLibraryItem.self).map { $0.id })
+        let leftOver = Array(realm.objects(LocalMediaProgress.self).filter { !localLibraryItemIds.contains($0.localLibraryItemId) })
+        try realm.write { realm.delete(leftOver) }
+    }
+
+    // The player isn't open yet, so these are from before the app was closed
+    private func closeLeftOverSessions() throws {
+        let realm = try Realm()
+        let sessions = Array(realm.objects(PlaybackSession.self).where { $0.isActiveSession })
+        try realm.write { sessions.forEach { $0.isActiveSession = false } }
     }
 }

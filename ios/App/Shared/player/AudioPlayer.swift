@@ -28,6 +28,10 @@ class AudioPlayer: NSObject {
     internal let queue = DispatchQueue(label: "ABSAudioPlayerQueue")
 
     private var status: PlayerStatus
+    // Set while playing, like listeningTimerRunning in MediaProgressSyncer.kt. Listening time counts from here.
+    private var listeningSince: Date?
+    // Where playback is going, until the player is there. Meanwhile it reports the old place or the start of a track.
+    private var seekTarget: Double?
     internal var rateManager: AudioPlayerRateManager
     
     private var playerContext = 0
@@ -114,6 +118,7 @@ class AudioPlayer: NSObject {
             }
         }
         
+        self.seekTarget = playbackSession.currentTime
         self.currentTrackIndex = getItemIndexForTime(time: playbackSession.currentTime)
         AbsLogger.info(message:"Starting track index \(self.currentTrackIndex) for start time \(playbackSession.currentTime)")
         
@@ -195,11 +200,13 @@ class AudioPlayer: NSObject {
     private func setupAudioSessionNotifications() {
         NotificationCenter.default.addObserver(self, selector: #selector(handleInteruption), name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance())
         NotificationCenter.default.addObserver(self, selector: #selector(handleRouteChange), name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance())
+        NotificationCenter.default.addObserver(self, selector: #selector(handlePlayedToEnd), name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
     }
     
     private func removeAudioSessionNotifications() {
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance())
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance())
+        NotificationCenter.default.removeObserver(self, name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
     }
     
     private func setupTimeObservers() {
@@ -213,22 +220,24 @@ class AudioPlayer: NSObject {
             var time = CMTime(seconds: Double(seconds), preferredTimescale: timeScale)
             self.timeObserverToken = self.audioPlayer.addPeriodicTimeObserver(forInterval: time, queue: self.queue) { [weak self] time in
                 guard let self = self else { return }
-                guard self.isInitialized() else { return }
-                
-                guard let currentTime = self.getCurrentTime() else { return }
-                let isPlaying = self.isPlaying()
+                // Also fires when playback starts, stops or jumps. pause() and seek() save on their own.
+                guard self.isPlaying(), let listeningSince = self.listeningSince else { return }
+                guard let session = self.getPlaybackSession(), let currentTime = self.getCurrentTime() else { return }
 
+                // Like in MediaProgressSyncer.kt the first save comes 15 seconds after Play. Saving the start position
+                // right away would replace the server's before the app has compared the two and asked which one to use.
+                guard Date().timeIntervalSince(listeningSince) >= 15 else {
+                    try? session.update { session.currentTime = currentTime }
+                    return
+                }
+
+                guard let savedSession = PlayerProgress.shared.save(session, currentTime: currentTime, listeningSince: listeningSince) else { return }
                 Task {
-                    // Let the player update the current playback positions
-                    let syncResult = await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: isPlaying, isStopping: false)
+                    let syncResult = await PlayerProgress.shared.send(savedSession, rateLimit: true)
 
                     // Matches MediaProgressSyncer.kt's listening-timer tick, which fires a
-                    // "Save" history event on every 15s sync while actually playing (this
-                    // periodic time observer only fires while the timeline is advancing, i.e.
-                    // during playback, so no extra isPlaying guard is needed here).
-                    if let session = self.getPlaybackSession() {
-                        MediaEventManager.saveEvent(session, syncResult: syncResult)
-                    }
+                    // "Save" history event on every 15s sync while actually playing
+                    MediaEventManager.saveEvent(savedSession, syncResult: syncResult)
                 }
             }
             // Update the sleep timer every second
@@ -306,8 +315,8 @@ class AudioPlayer: NSObject {
             if self.playWhenReady {
                 self.playWhenReady = false
                 self.play(allowSeekBack: false, isInitializing: true)
-            } else {
-                // Mark the player as ready
+            } else if firstReady {
+                // Mark the player as ready. Not after a seek to another track, that one can be playing already
                 self.status = .paused
             }
         } else if (playerItem.status == .failed) {
@@ -336,15 +345,17 @@ class AudioPlayer: NSObject {
         // including the very first play of a new session.
         MediaEventManager.playEvent(session)
 
-        // Sync our new playback position
-        Task { await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: self.isPlaying(), isStopping: false) }
+        // Not saved yet, see setupTimeObservers()
+        try? session.update { session.currentTime = currentTime }
 
         // Start playback, with a seek, for as smooth a scrub bar start as possible
         let currentTrackStartOffset = session.audioTracks[self.currentTrackIndex].startOffset ?? 0.0
         let seekTime = currentTime - currentTrackStartOffset
+        self.seekTarget = currentTime
         
         DispatchQueue.runOnMainQueue {
             self.audioPlayer.seek(to: CMTime(seconds: seekTime, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] completed in
+                if self?.seekTarget == currentTime { self?.seekTarget = nil }
                 guard completed else { return }
                 self?.resumePlayback()
             }
@@ -358,8 +369,9 @@ class AudioPlayer: NSObject {
         DispatchQueue.runOnMainQueue {
             self.audioPlayer.play()
             self.rateManager.handlePlayEvent()
+            self.status = .playing
+            if self.listeningSince == nil { self.listeningSince = Date() }
         }
-        self.status = .playing
 
         // Update the progress
         self.updateNowPlaying()
@@ -375,44 +387,48 @@ class AudioPlayer: NSObject {
     func pauseAudioOnly() {
         guard self.isInitialized() else { return }
         DispatchQueue.runOnMainQueue {
+            // First, so that the timer sees it when it fires because of the pause
+            self.status = .paused
+            self.listeningSince = nil
             self.audioPlayer.pause()
         }
         self.markAudioSessionAs(active: false)
-        self.status = .paused
         updateNowPlaying()
+    }
+
+    /// Since when there is listening to save. Nil while paused: that was saved at the pause, and saving it again would date
+    /// an old position as new and replace one from another device. Like in MediaProgressSyncer.kt also nil in the first second.
+    var unsavedListeningSince: Date? {
+        guard self.isPlaying(), let listeningSince = self.listeningSince, Date().timeIntervalSince(listeningSince) >= 1 else { return nil }
+        return listeningSince
+    }
+
+    /// For a pause or stop. Without new listening the session is returned as it was saved before.
+    func savePosition(listeningSince: Date?) -> PlaybackSession? {
+        guard let session = self.getPlaybackSession() else { return nil }
+        guard let listeningSince = listeningSince, let currentTime = self.getCurrentTime() else { return session.freeze() }
+        return PlayerProgress.shared.save(session, currentTime: currentTime, listeningSince: listeningSince)
     }
 
     public func pause() {
         guard self.isInitialized() else { return }
 
-        // Captured before self.status is mutated below — reading self.isPlaying() from
-        // inside the Task instead would race against the synchronous `status = .paused`
-        // a few lines down (the Task may resume after it), silently undercounting the
-        // final seconds of listening time on every pause.
+        // Both are reset by pauseAudioOnly()
         let wasPlaying = self.isPlaying()
+        let listeningSince = self.unsavedListeningSince
 
         AbsLogger.info(message:"PAUSE: Pausing playback")
         self.pauseAudioOnly()
+        guard wasPlaying else { return }
 
         // Matches MediaProgressSyncer.kt's pause(): syncs first, then fires "Pause" carrying
-        // whatever sync result came back — a session with currentTime <= 0 (nothing to sync)
-        // still fires the event, just with a nil syncResult, same as Android's else-branch.
-        // The session is frozen and captured before the Task, not re-fetched by ID inside it
-        // after the await: Realm objects are thread-confined so it can't cross unfrozen, AND
-        // PlayerProgress.syncFromPlayer's own "delete session after a successful sync of a
-        // no-longer-active session" cleanup can remove the live row before this continuation
-        // resumes — re-fetching by ID at that point would silently find nothing and drop the
-        // event. A frozen snapshot stays valid regardless. Only the history-event write is
-        // gated on wasPlaying, since destroy() unconditionally calls pauseAudioOnly() to stop
-        // I/O before deactivating the audio session even if already paused, and that redundant
-        // call shouldn't append a duplicate "Pause" row to Session History.
-        let session = self.getPlaybackSession()?.freeze()
+        // whatever sync result came back — without anything to sync it still fires the event,
+        // just with a nil syncResult, same as Android's else-branch. The event uses the saved
+        // (frozen) session, because send() can already have removed the live one.
+        let session = self.savePosition(listeningSince: listeningSince)
         Task {
-            var syncResult: MediaSyncResult? = nil
-            if let currentTime = self.getCurrentTime() {
-                syncResult = await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: wasPlaying, isStopping: true)
-            }
-            if wasPlaying, let session = session {
+            let syncResult = await PlayerProgress.shared.send(session, rateLimit: false)
+            if let session = session {
                 MediaEventManager.pauseEvent(session, syncResult: syncResult)
             }
         }
@@ -478,6 +494,13 @@ class AudioPlayer: NSObject {
         AbsLogger.info(message:"SEEK: Seek to \(to) from \(from)")
 
         guard let playbackSession = self.getPlaybackSession() else { return }
+        let to = min(max(to, 0), playbackSession.totalDuration)
+
+        self.seekTarget = to
+        // play() starts from here, even when it is called before the player has finished seeking
+        try? playbackSession.update {
+            playbackSession.currentTime = to
+        }
 
         // Matches MediaProgressSyncer.kt's seekEvent, fired from PlayerListener.kt's
         // onPositionDiscontinuity(DISCONTINUITY_REASON_SEEK) — a real seek the user or a
@@ -489,13 +512,15 @@ class AudioPlayer: NSObject {
 
         let indexOfSeek = getItemIndexForTime(time: to)
         AbsLogger.info(message:"SEEK: Seek to index \(indexOfSeek) | Current index \(self.currentTrackIndex)")
+
+        // The timer only saves while playing
+        if !self.isPlaying() && from != "queueItemStatusObserver" {
+            let savedSession = PlayerProgress.shared.save(playbackSession, currentTime: to, listeningSince: nil)
+            Task { await PlayerProgress.shared.send(savedSession, rateLimit: true) }
+        }
         
         if self.audioPlayer.currentItem == nil {
           self.currentTrackIndex = indexOfSeek
-          
-          try? playbackSession.update {
-              playbackSession.currentTime = to
-          }
           
           let playerItems = self.allPlayerItems[indexOfSeek..<self.allPlayerItems.count]
           
@@ -522,10 +547,6 @@ class AudioPlayer: NSObject {
             self.audioPlayer.seek(to: CMTime(seconds: 0, preferredTimescale: 1000))
 
             self.currentTrackIndex = indexOfSeek
-            
-            try? playbackSession.update {
-                playbackSession.currentTime = to
-            }
             
             let playerItems = self.allPlayerItems[indexOfSeek..<self.allPlayerItems.count]
             
@@ -560,6 +581,8 @@ class AudioPlayer: NSObject {
             DispatchQueue.runOnMainQueue {
                 self.audioPlayer.seek(to: CMTime(seconds: seekTime, preferredTimescale: 1000)) { [weak self] completed in
                     AbsLogger.info(message:"SEEK: Completion handler called")
+                    // Not when a newer seek has replaced this one
+                    if self?.seekTarget == to { self?.seekTarget = nil }
                     guard completed else {
                         AbsLogger.info(message:"SEEK: WARNING: seeking not completed (to \(seekTime)")
                         return
@@ -582,6 +605,7 @@ class AudioPlayer: NSObject {
 
     public func getCurrentTime() -> Double? {
         guard let playbackSession = self.getPlaybackSession() else { return nil }
+        if let seekTarget = self.seekTarget { return seekTarget }
         let audioTrack = playbackSession.audioTracks[currentTrackIndex]
         let startOffset = audioTrack.startOffset ?? 0.0
       
@@ -758,6 +782,16 @@ class AudioPlayer: NSObject {
         }
     }
     
+    // The end counts as a pause, like on Android. Otherwise the time until the player is closed would count as listening.
+    @objc private func handlePlayedToEnd(notification: Notification) {
+        guard let playerItem = notification.object as? AVPlayerItem, playerItem === self.allPlayerItems.last else { return }
+        // getCurrentTime() falls back to this when the player has already let go of the last item
+        if let session = self.getPlaybackSession() {
+            try? session.update { session.currentTime = session.totalDuration }
+        }
+        self.pause()
+    }
+
     private func hasHeadphones(in routeDescription: AVAudioSessionRouteDescription) -> Bool {
         // Filter the outputs to only those with a port type of headphones.
         return !routeDescription.outputs.filter({$0.portType == .headphones}).isEmpty
