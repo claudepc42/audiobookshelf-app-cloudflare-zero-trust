@@ -197,11 +197,20 @@
       <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">CF Zero Trust</p>
       <div class="flex items-center py-3">
         <div class="w-10 flex justify-center" @click="toggleCfztUpdateChecks">
-          <ui-toggle-switch v-model="cfztUpdateChecksEnabled" />
+          <ui-toggle-switch v-model="cfztUpdateChecksEnabled" class="pointer-events-none" />
         </div>
         <p class="pl-4">Check for app updates</p>
       </div>
+      <div class="py-3">
+        <ui-btn class="flex items-center gap-2" :padding-x="4" @click="openReleasesPage">
+          {{ $strings.ButtonGetUpdatesOnGithub }}
+          <span class="material-symbols" style="font-size: 1.1rem">open_in_new</span>
+        </ui-btn>
+      </div>
     </template>
+
+    <!-- In the NanoHive look the page runs behind the floating mini player: keep its end clear of it -->
+    <div v-if="nhThemeActive && isPlayerOpen" style="height: calc(120px + env(safe-area-inset-bottom))" />
 
     <div v-show="loading" class="w-full h-full absolute top-0 left-0 flex items-center justify-center z-10">
       <ui-loading-indicator />
@@ -393,6 +402,9 @@ export default {
     },
     nhThemeActive() {
       return this.$store.state.nhThemeActive
+    },
+    isPlayerOpen() {
+      return this.$store.getters['getIsPlayerOpen']
     },
     jumpForwardSecondsOptions() {
       return this.$store.state.globals.jumpForwardSecondsOptions || []
@@ -684,6 +696,10 @@ export default {
     toggleCfztUpdateChecks() {
       this.cfztUpdateChecksEnabled = !this.cfztUpdateChecksEnabled
       localStorage.setItem('cfzt_update_checks_enabled', String(this.cfztUpdateChecksEnabled))
+    },
+    async openReleasesPage() {
+      await this.$hapticsImpact()
+      window.open('https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases', '_blank')
     },
     async saveSettings() {
       await this.$hapticsImpact()
