@@ -210,6 +210,37 @@ Tools: Xcode 27.0 beta (27A5252f), iOS 27 Simulator (iPhone 17 Pro), CocoaPods 1
 
 **Next 3 steps:** the token refresh (headers and single-flight), the downloaded-book position, then LAN routing with `getRouteStatus` and `setServerLocalAddress`.
 
+### 2026-12-27, second part: token refresh and progress saves
+
+Same tools as above. iOS files only (`ApiClient.swift`, `Database.swift`, `AbsDatabase.swift`, `PlayerProgress.swift`, `DaoExtensions.swift`), no shared web files, nothing under `android/`.
+
+**Token refresh is now a port of `ApiHandler.kt`** (closes P6-02, P6-03, P6-04, P6-05, P6-09, P6-10 and the LAN header item listed as open above). One refresh at a time and everyone else waits for it, always to the primary address with the custom headers, one more try after 3 seconds when no reply came, a 1.5 second look for a token the web side just replaced, no second refresh for a request that was sent with an older token, logout only when the server refuses the refresh token, once, with `serverConnectionConfigId`. After a refresh a 401 from the LAN address moves the request to the primary address. A save counts as saved only on a 2xx reply. The state lives on the main queue instead of behind a lock.
+
+**P6-06:** `getDeviceData` returns the custom headers of every saved server. Before, tapping a saved Cloudflare server after a logout or a switch did nothing.
+
+**Found on the way, iOS only:** the player's 15 second timer also fires when playback stops. When the last save was more than 15 seconds ago, a pause or stop sent the same listening time twice (37 seconds played, 56 counted), and it could crash with "Object has been deleted or invalidated". Saves now run one at a time, and `update`/`delete` in `DaoExtensions.swift` skip an object that is already gone.
+
+**Run on the Simulator, before and after the change,** with server 3.0.1 and local stand-ins for Cloudflare and for a LAN address:
+
+| Situation | Before | After |
+|---|---|---|
+| Three requests with an expired login, refresh tokens valid once | 3 refreshes, logged out | 1 refresh, all work |
+| Expired login while on the LAN | refresh has no Cloudflare cookie, fails | works |
+| Another server answers on the LAN address | fails | moves to the primary address |
+| Refresh gets 429, 503 or a Cloudflare page | request fails, still logged in | same |
+| Refresh reply lost | not measured, the run crashed there | works after 3 seconds |
+| Refresh token refused | logged out, told twice | logged out, told once |
+| No refresh token saved | logged out | request fails, still logged in |
+| Progress save after a refresh | listening time counted twice | correct |
+| Server error during saves | that time is lost | sent with the next save |
+| Web side refreshed first | second refresh | none |
+
+Also run: 136 seconds of playback with access tokens that expire after 30 seconds and no grace period, 136 seconds counted, no refused refresh; a download that starts with an expired login.
+
+**Only read, not run:** PATCH requests (same function as POST), the real Cloudflare, a real LAN.
+
+**Next 3 steps:** the downloaded-book position (2026-12-24 note), LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position.
+
 ---
 
 ## From Windows Claude
@@ -675,7 +706,7 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 | 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Missing |
 | 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Basic resolver only |
 | 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done for API/player; downloads missing (P6-11) |
-| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Logout rule and token cleanup came with 0.14.2 (read only); single-flight missing (P6-02), Cloudflare headers missing when on the LAN |
+| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Done, run on the Simulator 2026-12-27 |
 | 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Missing (P6-07 + new) |
 | 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
 | 8 | App icon choice (default, nanohive, dark, gold, midnight) | `AbsLauncherIcon.kt` | Not started; `setAlternateIconName` + `CFBundleAlternateIcons`, export 1024 px artwork; optional |

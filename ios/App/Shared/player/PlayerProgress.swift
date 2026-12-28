@@ -29,18 +29,35 @@ class PlayerProgress {
     @discardableResult
     public func syncFromPlayer(currentTime: Double, includesPlayProgress: Bool, isStopping: Bool, sessionId: String? = nil) async -> MediaSyncResult? {
         let backgroundToken = await UIApplication.shared.beginBackgroundTask(withName: "ABS:syncFromPlayer")
-        var syncResult: MediaSyncResult? = nil
+        let save = await MainActor.run { () -> Task<MediaSyncResult?, Never> in
+            let previousSave = lastSave
+            let save = Task { () -> MediaSyncResult? in
+                _ = await previousSave?.value
+                return await self.save(currentTime: currentTime, includesPlayProgress: includesPlayProgress, isStopping: isStopping, sessionId: sessionId)
+            }
+            lastSave = save
+            return save
+        }
+        let syncResult = await save.value
+        await UIApplication.shared.endBackgroundTask(backgroundToken)
+        return syncResult
+    }
+
+    // One save at a time. The player's 15 second timer also fires when playback stops, so it runs together with
+    // the save of a pause or stop. Side by side they both sent the same listening time, and the one to finish
+    // last could touch a session that the other had already deleted.
+    @MainActor private var lastSave: Task<MediaSyncResult?, Never>?
+
+    private func save(currentTime: Double, includesPlayProgress: Bool, isStopping: Bool, sessionId: String?) async -> MediaSyncResult? {
         do {
             let session = try updateLocalSessionFromPlayer(currentTime: currentTime, includesPlayProgress: includesPlayProgress, sessionId: sessionId)
             try updateLocalMediaProgressFromLocalSession(sessionId: sessionId)
-            if let session = session {
-                syncResult = try await updateServerSessionFromLocalSession(session, rateLimitSync: !isStopping)
-            }
+            guard let session = session else { return nil }
+            return try await updateServerSessionFromLocalSession(session, rateLimitSync: !isStopping)
         } catch {
             AbsLogger.error(message: "Failed to syncFromPlayer \(error)", error: error)
+            return nil
         }
-        await UIApplication.shared.endBackgroundTask(backgroundToken)
-        return syncResult
     }
 
 
