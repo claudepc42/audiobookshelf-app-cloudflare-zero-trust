@@ -67,10 +67,10 @@ class Database {
         }
     }
 
-    public func updateServerConnectionConfigToken(newToken: String) {
+    public func updateServerConnectionConfigToken(id: String, newToken: String) {
         do {
             let realm = try Realm()
-            if let config = realm.objects(ServerConnectionConfig.self).first(where: { $0.index == getLastActiveConfigIndex() }) {
+            if let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id) {
                 try realm.write {
                     config.token = newToken
                 }

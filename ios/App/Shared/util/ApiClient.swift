@@ -163,212 +163,241 @@ class ApiClient {
     }
     
     // MARK: - Token Refresh Handling
-    
+
+    // Port of ApiHandler.kt's token refresh. Everything here runs on the main queue, where Alamofire delivers
+    // its replies, so the state needs no lock.
+
+    /// A request as it was sent. The active server, its token and its address can all change before the reply.
+    private struct SentRequest {
+        let endpoint: String
+        let url: String
+        let headers: HTTPHeaders
+        let configId: String
+        let token: String
+        let usedLan: Bool
+    }
+
+    /// The server a refresh is for, as plain values: a live Realm object must not be kept while waiting
+    private struct RefreshServer {
+        let id: String
+        let name: String
+        let address: String
+        let customHeaders: [String: String]
+    }
+
+    private enum RefreshOutcome {
+        case refreshed
+        /// The server refused the refresh token (401/403), so the session is over
+        case rejected
+        /// No network, a timeout, 429, 5xx or a CF login page say nothing about the refresh token
+        case failed
+    }
+
+    // The server replaces the refresh token on every refresh. Two at once would spend the same token, and the
+    // second would look like a dead session. Requests that get a 401 meanwhile wait for the one that is running.
+    private static var isRefreshingToken = false
+    private static var waitingForRefresh: [(RefreshOutcome) -> Void] = []
+
+    private static func prepareRequest(_ endpoint: String) -> SentRequest? {
+        guard let config = Store.serverConfig else {
+            AbsLogger.error(message: "Server config not set")
+            return nil
+        }
+        let address = Store.effectiveAddress
+        return SentRequest(
+            endpoint: endpoint,
+            url: "\(address)/\(endpoint)",
+            headers: baseHeaders(),
+            configId: config.id,
+            token: config.token,
+            usedLan: address != config.address && address == config.localAddress
+        )
+    }
+
     /**
-     * Handles token refresh when a 401 Unauthorized response is received
-     * This function will:
-     * 1. Get the refresh token from secure storage for the current server connection
-     * 2. Make a request to /auth/refresh endpoint with the refresh token
-     * 3. Update the connection config with the new accessToken and put the refreshToken in secure storage
-     * 4. Retry the original request with the new access token
-     * 5. If refresh fails, handle logout
+     * Decides what happens to a request that got a 401: `resend` sends it again with the current token,
+     * `fail` gives up on this request only.
+     *
+     * - Parameter isRetry: the request was already moved from the LAN to the primary address
+     * - Parameter afterRefresh: the request was already sent again with a new token
      */
-    private static func handleTokenRefresh<T: Decodable>(originalRequest: DataRequest, endpoint: String, method: HTTPMethod, parameters: Any?, decodable: T.Type, callback: ((_ param: T?) -> Void)?) {
-        guard let serverConfig = Store.serverConfig else {
-            AbsLogger.error(message: "handleTokenRefresh: No server config available")
-            callback?(nil)
+    private static func handleUnauthorized(_ sent: SentRequest, isRetry: Bool, afterRefresh: Bool, resend: @escaping (_ isRetry: Bool) -> Void, fail: @escaping () -> Void) {
+        if afterRefresh {
+            // The primary server just issued this token, so a 401 from the LAN address means that whatever
+            // answers there isn't our server. Stop using it instead of sending it credentials again.
+            if !isRetry, giveUpLanAddress(sent) {
+                AbsLogger.error(message: "handleUnauthorized: The LAN address rejected a new token, using the primary address for \(sent.endpoint)")
+                resend(true)
+                return
+            }
+            // Refreshing again would loop, and a 401 right after a refresh must never log the user out
+            AbsLogger.error(message: "handleUnauthorized: 401 again after a token refresh for \(sent.endpoint)")
+            fail()
             return
         }
-        
-        AbsLogger.info(message: "handleTokenRefresh: Attempting to refresh auth tokens for server \(serverConfig.name)")
-        
-        // Get refresh token from secure storage
-        guard let refreshToken = secureStorage.getRefreshToken(serverConnectionConfigId: serverConfig.id) else {
-            AbsLogger.error(message: "handleTokenRefresh: No refresh token available for server \(serverConfig.name)")
-            handleRefreshFailure()
-            callback?(nil)
+
+        // One server's new token must never be sent to another
+        guard let config = Store.serverConfig, config.id == sent.configId else {
+            AbsLogger.info(message: "handleUnauthorized: The active server changed, not refreshing for \(sent.endpoint)")
+            fail()
             return
         }
-        
-        AbsLogger.info(message: "handleTokenRefresh: Retrieved refresh token, attempting to refresh access token")
-        
-        var refreshHeaders: HTTPHeaders = [
+
+        // A request sent with an old token can get its 401 back after a refresh already finished
+        if sent.token != config.token, !config.token.isEmpty {
+            AbsLogger.info(message: "handleUnauthorized: \(sent.endpoint) was sent with an older token, retrying with the current one")
+            resend(isRetry)
+            return
+        }
+
+        refreshTokens(for: config) { outcome in
+            // The active server can also change while the refresh is running
+            if outcome == .refreshed, Store.serverConfig?.id == sent.configId {
+                resend(isRetry)
+            } else {
+                fail()
+            }
+        }
+    }
+
+    /// Starts a refresh, or waits for the one that is already running
+    private static func refreshTokens(for config: ServerConnectionConfig, done: @escaping (RefreshOutcome) -> Void) {
+        if isRefreshingToken {
+            AbsLogger.info(message: "refreshTokens: Already refreshing, waiting for it")
+            waitingForRefresh.append(done)
+            return
+        }
+
+        let server = RefreshServer(id: config.id, name: config.name, address: config.address, customHeaders: Store.customHeaders ?? [:])
+        guard let token = secureStorage.getRefreshToken(serverConnectionConfigId: server.id), !token.isEmpty else {
+            // Fails the request without logging out, the web side decides what a missing token means
+            AbsLogger.error(message: "refreshTokens: No refresh token available for server \(server.name)")
+            done(.failed)
+            return
+        }
+
+        AbsLogger.info(message: "refreshTokens: Refreshing auth tokens for server \(server.name)")
+        isRefreshingToken = true
+        waitingForRefresh = [done]
+        sendRefresh(server, refreshToken: token)
+    }
+
+    /**
+     * Always goes to the primary address, whatever route other requests use: another audiobookshelf server could
+     * be answering on the LAN address, and would receive the refresh token. So the custom headers always go along.
+     */
+    private static func sendRefresh(_ server: RefreshServer, refreshToken: String, attempt: Int = 1, askedAgain: Bool = false) {
+        var headers: HTTPHeaders = [
             "x-refresh-token": refreshToken,
             "Content-Type": "application/json"
         ]
-        if let customHeaders = Store.customHeaders, !customHeaders.isEmpty, requestTargetIsPrimaryServer() {
-            for (key, value) in customHeaders { refreshHeaders.add(name: key, value: value) }
-        }
+        for (key, value) in server.customHeaders { headers.add(name: key, value: value) }
 
-        let refreshRequest = AF.request("\(serverConfig.address)/auth/refresh", method: .post, headers: refreshHeaders)
+        AF.request("\(server.address)/auth/refresh", method: .post, headers: headers) { $0.timeoutInterval = 20 }
             .validate(statusCode: 200..<300)
-        
-        refreshRequest.responseDecodable(of: RefreshResponse.self) { response in
-            switch response.result {
-            case .success(let refreshResponse):
-                guard let user = refreshResponse.user,
-                      !user.accessToken.isEmpty else {
-                    AbsLogger.error(message: "handleTokenRefresh: No access token in refresh response for server \(serverConfig.name)")
-                    callback?(nil)
-                    return
-                }
-                
-                AbsLogger.info(message: "handleTokenRefresh: Successfully obtained new access token")
-                
-                // Update tokens in secure storage and store
-                updateTokens(newAccessToken: user.accessToken, newRefreshToken: user.refreshToken ?? refreshToken, serverConnectionConfigId: serverConfig.id)
-                
-                // Retry the original request with the new access token
-                AbsLogger.info(message: "handleTokenRefresh: Retrying original request with new token")
-                retryOriginalRequest(endpoint: endpoint, method: method, parameters: parameters, decodable: decodable, newAccessToken: user.accessToken, callback: callback)
-                
-            case .failure(let error):
-                AbsLogger.error(message: "handleTokenRefresh: Refresh request failed for server \(serverConfig.name): \(error)")
+            .responseDecodable(of: RefreshResponse.self) { response in
                 let status = response.response?.statusCode
-                if status == 401 || status == 403 { handleRefreshFailure() }
-                callback?(nil)
-            }
-        }
-    }
-    
-    /**
-     * Updates the stored tokens with new access and refresh tokens
-     */
-    private static func updateTokens(newAccessToken: String, newRefreshToken: String, serverConnectionConfigId: String) {
-        // Update the refresh token in secure storage if it's new
-        if newRefreshToken != secureStorage.getRefreshToken(serverConnectionConfigId: serverConnectionConfigId) {
-            let hasStored = secureStorage.storeRefreshToken(serverConnectionConfigId: serverConnectionConfigId, refreshToken: newRefreshToken)
-            AbsLogger.info(message: "updateTokens: Updated refresh token in secure storage. Stored=\(hasStored)")
-        }
-        
-        // Update access token on server connection config
-        Database.shared.updateServerConnectionConfigToken(newToken: newAccessToken)
-        AbsLogger.info(message: "updateTokens: Updated access token in server connection config")
-        
-        AbsLogger.info(message: "updateTokens: Successfully refreshed auth tokens for server \(Store.serverConfig?.name ?? "unknown")")
-        
-        // Notify webview frontend about token refresh
-        if let callback = AbsDatabase.tokenRefreshCallback {
-            let tokenData: [String: Any] = ["accessToken": newAccessToken]
-            callback("onTokenRefresh", tokenData)
-        }
-    }
-    
-    /**
-     * Retries the original request with the new access token
-     */
-    private static func retryOriginalRequest<T: Decodable>(endpoint: String, method: HTTPMethod, parameters: Any?, decodable: T.Type, newAccessToken: String, callback: ((_ param: T?) -> Void)?) {
-        guard let serverConfig = Store.serverConfig else {
-            AbsLogger.error(message: "retryOriginalRequest: No server config available")
-            callback?(nil)
-            return
-        }
-        
-        var headers: HTTPHeaders = [
-            "Authorization": "Bearer \(newAccessToken)"
-        ]
-        if let customHeaders = Store.customHeaders, !customHeaders.isEmpty, requestTargetIsPrimaryServer() {
-            for (key, value) in customHeaders { headers.add(name: key, value: value) }
-        }
-        
-        let retryRequest: DataRequest
-        
-        switch method {
-        case .get:
-            retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .get, headers: headers)
-        case .post:
-            if let parameters = parameters as? [String: Any] {
-                retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .post, parameters: parameters, encoding: JSONEncoding.default, headers: headers)
-            } else if let encodableParams = parameters as? Encodable {
-                retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .post, parameters: encodableParams, encoder: JSONParameterEncoder.default, headers: headers)
-            } else {
-                retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .post, headers: headers)
-            }
-        case .patch:
-            if let encodableParams = parameters as? Encodable {
-                retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .patch, parameters: encodableParams, encoder: JSONParameterEncoder.default, headers: headers)
-            } else {
-                retryRequest = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .patch, headers: headers)
-            }
-        default:
-            AbsLogger.error(message: "retryOriginalRequest: Unsupported method \(method)")
-            callback?(nil)
-            return
-        }
-        
-        // Handle the response
-        retryRequest.response { response in
-            if let statusCode = response.response?.statusCode, (200...299).contains(statusCode) {
-                // Check if response has data
-                if let data = response.data, !data.isEmpty {
-                    // Some endpoints (e.g. PATCH /api/me/progress/:id) return a plain-text "OK"
-                    // instead of JSON — matches Android's `bodyString == "OK"` special case in
-                    // ApiHandler.kt's makeRequest. Every other UTF8-decodable body (which is most
-                    // of them, since JSON *is* valid UTF8 text) still needs a real decode attempt
-                    // below — checking "is this valid UTF8" here would wrongly short-circuit on
-                    // legitimate JSON responses too.
-                    let trimmedString = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmedString == "OK" {
-                        callback?(nil)
-                        return
-                    }
 
-                    do {
-                        let decodedObject = try JSONDecoder().decode(decodable, from: data)
-                        callback?(decodedObject)
-                    } catch {
-                        // Matches ApiHandler.kt's retryOriginalRequest exactly: no stale-CF probe
-                        // here — that only happens on the first attempt (makeRequest's catch
-                        // block). A bad response on the retry-after-refresh path is reported as
-                        // a plain decode failure, same as Android.
-                        AbsLogger.error(message: "retryOriginalRequest: JSON decode failed: \(error)", error: error)
-                        callback?(nil)
+                if case .success(let reply) = response.result, let user = reply.user, !user.accessToken.isEmpty {
+                    updateTokens(newAccessToken: user.accessToken, newRefreshToken: user.refreshToken ?? refreshToken, server: server)
+                    finishRefresh(.refreshed, server: server)
+                } else if status == 401 || status == 403 {
+                    AbsLogger.error(message: "sendRefresh: Refresh request failed with status \(status ?? 0) for server \(server.name)")
+                    waitForRotatedRefreshToken(server, used: refreshToken) { latest in
+                        if let latest = latest, attempt < 2 {
+                            AbsLogger.info(message: "sendRefresh: The refresh token was just replaced, retrying with the new one")
+                            sendRefresh(server, refreshToken: latest, attempt: attempt + 1, askedAgain: askedAgain)
+                        } else {
+                            finishRefresh(.rejected, server: server)
+                        }
+                    }
+                } else if status == nil, !askedAgain {
+                    // The server may have replaced the refresh token while its reply was lost. It accepts the old
+                    // one for a few more minutes and returns the new one, so ask once more with the same token.
+                    AbsLogger.info(message: "sendRefresh: No reply, trying once more in 3 seconds")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        sendRefresh(server, refreshToken: refreshToken, attempt: attempt, askedAgain: true)
                     }
                 } else {
-                    // Empty response
-                    AbsLogger.info(message: "retryOriginalRequest: Empty response with success status \(statusCode)")
-                    callback?(nil)
+                    // On the LAN an expired CF session shows up here first
+                    checkForStaleCfChallenge(statusCode: status, data: response.data)
+                    AbsLogger.error(message: "sendRefresh: Refresh failed (status \(status ?? 0)) for server \(server.name), not logging out")
+                    finishRefresh(.failed, server: server)
                 }
-            } else {
-                AbsLogger.error(message: "retryOriginalRequest: Request failed with status \(response.response?.statusCode ?? 0)")
-                callback?(nil)
             }
-        }
     }
-    
-    /**
-     * Handles the case when token refresh fails
-     * This will clear the current server connection and notify webview
-     */
-    private static func handleRefreshFailure() {
-        AbsLogger.info(message: "handleRefreshFailure: Token refresh failed, clearing session")
-        
-        let configId = Store.serverConfig?.id
-        Store.serverConfig = nil
-        if let configId = configId {
-            _ = secureStorage.removeRefreshToken(serverConnectionConfigId: configId)
-        }
-        
-        // Notify webview frontend about token refresh failure
-        if let callback = AbsDatabase.tokenRefreshCallback {
-            callback("onTokenRefreshFailure", ["error": "Token refresh failed"])
-        }
-    }
-    
-    // MARK: - LAN fallback on network failure
 
     /**
-     * Mirrors ApiHandler.kt's makeRequest LAN-fallback: if the request that just failed
-     * was sent to the resolved localAddress, mark it unhealthy and fall back to the
-     * primary address so the caller's retry goes out to the right host. Returns true
-     * only when a LAN→primary fallback actually happened (i.e. a retry is worthwhile).
+     * The web side refreshes on its own and shares the stored refresh token. If it just did, the server refuses
+     * the token used here while the new one is still being saved, so look for a changed token for 1.5 seconds.
      */
-    private static func fallbackFromLanIfNetworkError(_ error: AFError) -> Bool {
-        guard error.isSessionTaskError || error.isRequestAdaptationError || error.underlyingError is URLError else { return false }
-        guard let config = Store.serverConfig, let local = config.localAddress, !local.isEmpty else { return false }
-        guard Store.effectiveAddress == local else { return false }
+    private static func waitForRotatedRefreshToken(_ server: RefreshServer, used: String, looksLeft: Int = 6, done: @escaping (String?) -> Void) {
+        if let latest = secureStorage.getRefreshToken(serverConnectionConfigId: server.id), !latest.isEmpty, latest != used {
+            done(latest)
+        } else if looksLeft > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                waitForRotatedRefreshToken(server, used: used, looksLeft: looksLeft - 1, done: done)
+            }
+        } else {
+            done(nil)
+        }
+    }
+
+    /// Answers every request that waited for this refresh. A rejected session is ended once, not once per request.
+    private static func finishRefresh(_ outcome: RefreshOutcome, server: RefreshServer) {
+        let waiting = waitingForRefresh
+        waitingForRefresh = []
+        isRefreshingToken = false
+        if outcome == .rejected { handleRefreshRejected(server) }
+        waiting.forEach { $0(outcome) }
+    }
+
+    /**
+     * Stores the new tokens for the server they belong to, which may no longer be the active one
+     */
+    private static func updateTokens(newAccessToken: String, newRefreshToken: String, server: RefreshServer) {
+        // Update the refresh token in secure storage if it's new
+        if newRefreshToken != secureStorage.getRefreshToken(serverConnectionConfigId: server.id) {
+            let hasStored = secureStorage.storeRefreshToken(serverConnectionConfigId: server.id, refreshToken: newRefreshToken)
+            AbsLogger.info(message: "updateTokens: Updated refresh token in secure storage. Stored=\(hasStored)")
+        }
+
+        Database.shared.updateServerConnectionConfigToken(id: server.id, newToken: newAccessToken)
+        AbsLogger.info(message: "updateTokens: Successfully refreshed auth tokens for server \(server.name)")
+
+        // Notify webview frontend about token refresh
+        if Store.serverConfig?.id == server.id {
+            AbsDatabase.tokenRefreshCallback?("onTokenRefresh", ["accessToken": newAccessToken])
+        }
+    }
+
+    /**
+     * Only for a refresh token the server refused. Ends the session of that server and tells the webview, unless
+     * the user switched to another server in the meantime.
+     */
+    private static func handleRefreshRejected(_ server: RefreshServer) {
+        AbsLogger.info(message: "handleRefreshRejected: Clearing the session for server \(server.name)")
+        _ = secureStorage.removeRefreshToken(serverConnectionConfigId: server.id)
+        guard Store.serverConfig?.id == server.id else { return }
+
+        Store.serverConfig = nil
+        Store.customHeaders = nil
+        AbsDatabase.tokenRefreshCallback?("onTokenRefreshFailure", ["error": "Token refresh failed", "serverConnectionConfigId": server.id])
+    }
+
+    // MARK: - LAN fallback
+
+    /// Stops using the LAN address if `sent` went there. True means the request is worth one retry on the primary.
+    private static func giveUpLanAddress(_ sent: SentRequest) -> Bool {
+        guard sent.usedLan, let config = Store.serverConfig, config.id == sent.configId else { return false }
         EndpointResolver.shared.markUnhealthyAndFallback(config: config)
         return true
+    }
+
+    /// Mirrors ApiHandler.kt's makeRequest: no reply from the LAN address means using the primary address instead
+    private static func fallbackFromLanIfNetworkError(_ error: AFError, _ sent: SentRequest) -> Bool {
+        guard error.isSessionTaskError || error.isRequestAdaptationError || error.underlyingError is URLError else { return false }
+        return giveUpLanAddress(sent)
     }
 
     // MARK: - Stale CF session detection
@@ -397,70 +426,66 @@ class ApiClient {
 
     // MARK: - Enhanced API Methods with Token Refresh
 
-    public static func getResourceWithTokenRefresh<T: Decodable>(endpoint: String, decodable: T.Type = T.self, isRetry: Bool = false, callback: ((_ param: T?) -> Void)?) {
-        if (Store.serverConfig == nil) {
-            AbsLogger.error(message: "Server config not set")
+    // isRetry and afterRefresh are for these functions calling themselves again, see handleUnauthorized
+
+    public static func getResourceWithTokenRefresh<T: Decodable>(endpoint: String, decodable: T.Type = T.self, isRetry: Bool = false, afterRefresh: Bool = false, callback: ((_ param: T?) -> Void)?) {
+        guard let sent = prepareRequest(endpoint) else {
             callback?(nil)
             return
         }
 
-        let headers = baseHeaders()
+        AF.request(sent.url, method: .get, headers: sent.headers).responseDecodable(of: decodable) { response in
+            if response.response?.statusCode == 401 {
+                handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
+                    getResourceWithTokenRefresh(endpoint: endpoint, decodable: decodable, isRetry: isRetry, afterRefresh: true, callback: callback)
+                }, fail: { callback?(nil) })
+                return
+            }
 
-        let request = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .get, headers: headers)
-
-        request.responseDecodable(of: decodable) { response in
-            if let statusCode = response.response?.statusCode, statusCode == 401 {
-                AbsLogger.info(message: "getResourceWithTokenRefresh: 401 Unauthorized for request to \(endpoint) - attempting token refresh")
-                handleTokenRefresh(originalRequest: request, endpoint: endpoint, method: .get, parameters: nil, decodable: decodable, callback: callback)
-            } else {
-                switch response.result {
-                case .success(let obj):
-                    callback?(obj)
-                case .failure(let error):
-                    checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
-                    if !isRetry, fallbackFromLanIfNetworkError(error) {
-                        AbsLogger.info(message: "getResourceWithTokenRefresh: LAN request failed, retrying on primary address")
-                        getResourceWithTokenRefresh(endpoint: endpoint, decodable: decodable, isRetry: true, callback: callback)
-                        return
-                    }
-                    AbsLogger.error(message: "api request to \(endpoint) failed")
-                    print(error)
-                    callback?(nil)
+            switch response.result {
+            case .success(let obj):
+                callback?(obj)
+            case .failure(let error):
+                checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
+                if !isRetry, fallbackFromLanIfNetworkError(error, sent) {
+                    AbsLogger.info(message: "getResourceWithTokenRefresh: LAN request failed, retrying on primary address")
+                    getResourceWithTokenRefresh(endpoint: endpoint, decodable: decodable, isRetry: true, afterRefresh: afterRefresh, callback: callback)
+                    return
                 }
+                AbsLogger.error(message: "api request to \(endpoint) failed")
+                print(error)
+                callback?(nil)
             }
         }
     }
 
-    public static func postResourceWithTokenRefresh<T: Encodable, U: Decodable>(endpoint: String, parameters: T, decodable: U.Type = U.self, isRetry: Bool = false, callback: ((_ param: U?) -> Void)?) {
-        if (Store.serverConfig == nil) {
-            AbsLogger.error(message: "Server config not set")
+    public static func postResourceWithTokenRefresh<T: Encodable, U: Decodable>(endpoint: String, parameters: T, decodable: U.Type = U.self, isRetry: Bool = false, afterRefresh: Bool = false, callback: ((_ param: U?) -> Void)?) {
+        guard let sent = prepareRequest(endpoint) else {
             callback?(nil)
             return
         }
 
-        let headers = baseHeaders()
+        AF.request(sent.url, method: .post, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers).responseDecodable(of: decodable) { response in
+            if response.response?.statusCode == 401 {
+                handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
+                    postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, decodable: decodable, isRetry: isRetry, afterRefresh: true, callback: callback)
+                }, fail: { callback?(nil) })
+                return
+            }
 
-        let request = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .post, parameters: parameters, encoder: JSONParameterEncoder.default, headers: headers)
-
-        request.responseDecodable(of: decodable) { response in
-            if let statusCode = response.response?.statusCode, statusCode == 401 {
-                AbsLogger.info(message: "postResourceWithTokenRefresh: 401 Unauthorized for request to \(endpoint) - attempting token refresh")
-                handleTokenRefresh(originalRequest: request, endpoint: endpoint, method: .post, parameters: parameters, decodable: decodable, callback: callback)
-            } else {
-                switch response.result {
-                case .success(let obj):
-                    callback?(obj)
-                case .failure(let error):
-                    checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
-                    if !isRetry, fallbackFromLanIfNetworkError(error) {
-                        AbsLogger.info(message: "postResourceWithTokenRefresh: LAN request failed, retrying on primary address")
-                        postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, decodable: decodable, isRetry: true, callback: callback)
-                        return
-                    }
-                    AbsLogger.error(message: "api request to \(endpoint) failed")
-                    print(error)
-                    callback?(nil)
+            switch response.result {
+            case .success(let obj):
+                callback?(obj)
+            case .failure(let error):
+                checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
+                if !isRetry, fallbackFromLanIfNetworkError(error, sent) {
+                    AbsLogger.info(message: "postResourceWithTokenRefresh: LAN request failed, retrying on primary address")
+                    postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, decodable: decodable, isRetry: true, afterRefresh: afterRefresh, callback: callback)
+                    return
                 }
+                AbsLogger.error(message: "api request to \(endpoint) failed")
+                print(error)
+                callback?(nil)
             }
         }
     }
@@ -468,84 +493,53 @@ class ApiClient {
     /**
      * POST request for endpoints that only return success/failure
      */
-    public static func postResourceWithTokenRefresh<T: Encodable>(endpoint: String, parameters: T, isRetry: Bool = false, callback: ((_ success: Bool) -> Void)?) {
-        if (Store.serverConfig == nil) {
-            AbsLogger.error(message: "Server config not set")
+    public static func postResourceWithTokenRefresh<T: Encodable>(endpoint: String, parameters: T, callback: ((_ success: Bool) -> Void)?) {
+        sendWithTokenRefresh(endpoint: endpoint, method: .post, parameters: parameters, callback: callback)
+    }
+
+    public static func patchResourceWithTokenRefresh<T: Encodable>(endpoint: String, parameters: T, callback: ((_ success: Bool) -> Void)?) {
+        sendWithTokenRefresh(endpoint: endpoint, method: .patch, parameters: parameters, callback: callback)
+    }
+
+    private static func sendWithTokenRefresh<T: Encodable>(endpoint: String, method: HTTPMethod, parameters: T, isRetry: Bool = false, afterRefresh: Bool = false, callback: ((_ success: Bool) -> Void)?) {
+        guard let sent = prepareRequest(endpoint) else {
             callback?(false)
             return
         }
 
-        let headers = baseHeaders()
+        AF.request(sent.url, method: method, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers).response { response in
+            let statusCode = response.response?.statusCode
+            if statusCode == 401 {
+                handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
+                    sendWithTokenRefresh(endpoint: endpoint, method: method, parameters: parameters, isRetry: isRetry, afterRefresh: true, callback: callback)
+                }, fail: { callback?(false) })
+                return
+            }
 
-        let request = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .post, parameters: parameters, encoder: JSONParameterEncoder.default, headers: headers)
-
-        request.response { response in
-            if let statusCode = response.response?.statusCode, statusCode == 401 {
-                AbsLogger.info(message: "postResourceWithTokenRefresh: 401 Unauthorized for request to \(endpoint) - attempting token refresh")
-                handleTokenRefresh(originalRequest: request, endpoint: endpoint, method: .post, parameters: parameters, decodable: EmptyResponse.self) { result in
-                    callback?(result != nil)
-                }
-            } else {
-                switch response.result {
-                case .success(_):
-                    // Unlike the *Decodable variants, this one has no decode step to fail on a
-                    // stale CF HTML page — without checking the return value, a 2xx here would
-                    // be treated as success even when the body is actually a CF login page.
-                    let isStaleCfChallenge = checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
-                    callback?(!isStaleCfChallenge)
-                case .failure(let error):
-                    if !isRetry, fallbackFromLanIfNetworkError(error) {
-                        AbsLogger.info(message: "postResourceWithTokenRefresh: LAN request failed, retrying on primary address")
-                        postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, isRetry: true, callback: callback)
-                        return
-                    }
-                    AbsLogger.error(message: "api request to \(endpoint) failed")
-                    print(error)
+            switch response.result {
+            case .success(_):
+                // Alamofire calls any reply a success, but only a 2xx means the server took the data. Callers
+                // delete or reset what they sent when they are told it was saved.
+                guard let statusCode = statusCode, (200...299).contains(statusCode) else {
+                    AbsLogger.error(message: "api request to \(endpoint) failed with status \(statusCode ?? 0)")
                     callback?(false)
+                    return
                 }
+                // There is no decode step here to fail on a CF login page either
+                callback?(!checkForStaleCfChallenge(statusCode: statusCode, data: response.data))
+            case .failure(let error):
+                if !isRetry, fallbackFromLanIfNetworkError(error, sent) {
+                    AbsLogger.info(message: "sendWithTokenRefresh: LAN request failed, retrying on primary address")
+                    sendWithTokenRefresh(endpoint: endpoint, method: method, parameters: parameters, isRetry: true, afterRefresh: afterRefresh, callback: callback)
+                    return
+                }
+                AbsLogger.error(message: "api request to \(endpoint) failed")
+                print(error)
+                callback?(false)
             }
         }
     }
 
-    public static func patchResourceWithTokenRefresh<T: Encodable>(endpoint: String, parameters: T, isRetry: Bool = false, callback: ((_ success: Bool) -> Void)?) {
-        if (Store.serverConfig == nil) {
-            AbsLogger.error(message: "Server config not set")
-            callback?(false)
-            return
-        }
-
-        let headers = baseHeaders()
-
-        let request = AF.request("\(Store.effectiveAddress)/\(endpoint)", method: .patch, parameters: parameters, encoder: JSONParameterEncoder.default, headers: headers)
-
-        request.response { response in
-            if let statusCode = response.response?.statusCode, statusCode == 401 {
-                AbsLogger.info(message: "patchResourceWithTokenRefresh: 401 Unauthorized for request to \(endpoint) - attempting token refresh")
-                handleTokenRefresh(originalRequest: request, endpoint: endpoint, method: .patch, parameters: parameters, decodable: EmptyResponse.self) { result in
-                    callback?(result != nil)
-                }
-            } else {
-                switch response.result {
-                case .success(_):
-                    // Same reasoning as postResourceWithTokenRefresh's success/failure-only
-                    // variant: no decode step to fail on a stale CF HTML page, so the return
-                    // value must be checked to avoid reporting a CF redirect as success.
-                    let isStaleCfChallenge = checkForStaleCfChallenge(statusCode: response.response?.statusCode, data: response.data)
-                    callback?(!isStaleCfChallenge)
-                case .failure(let error):
-                    if !isRetry, fallbackFromLanIfNetworkError(error) {
-                        AbsLogger.info(message: "patchResourceWithTokenRefresh: LAN request failed, retrying on primary address")
-                        patchResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, isRetry: true, callback: callback)
-                        return
-                    }
-                    AbsLogger.error(message: "api request to \(endpoint) failed")
-                    print(error)
-                    callback?(false)
-                }
-            }
-        }
-    }
-    
     // MARK: - API Functions
     
     public static func startPlaybackSession(libraryItemId: String, episodeId: String?, forceTranscode:Bool, callback: @escaping (_ param: PlaybackSession) -> Void) {
@@ -820,8 +814,6 @@ struct RefreshUser: Decodable {
     let accessToken: String
     let refreshToken: String?
 }
-
-struct EmptyResponse: Decodable {}
 
 struct PlaybackSessionRequest: Encodable {
     let forceDirectPlay: String
