@@ -307,8 +307,9 @@ export default {
       this._fetchingNhServerConfig = true
       this._nhServerConfigEpoch = epoch
       this._nhBackendCheckedAt = Date.now()
+      // Repeats by itself below, so it never opens the Cloudflare login; it only waits for one that is open
       this.$nativeHttp
-        .get('/_nh/server-config.json')
+        .get('/_nh/server-config.json', { openCfLogin: false })
         .then((cfg) => {
           if (this.$store.state.nhCacheEpoch !== epoch) return
           this.$store.commit('setNhServerConfig', cfg)
@@ -690,8 +691,9 @@ export default {
       this.$store.commit('setCfSessionExpired', true)
       this.cfRefreshInProgress = true
       try {
-        // Native code already checked the session before notifying, so skip the probe
-        const { status } = await this.$nativeHttp.ensureCfSession(serverConfig, { assumeStale: true })
+        // Native code already checked the session before notifying, so skip the probe. Right after a login that
+        // check can still be about the old session, so look again instead of opening the login a second time.
+        const { status } = await this.$nativeHttp.ensureCfSession(serverConfig, { assumeStale: !this.$nativeHttp.isCfLoginFresh() })
         if (status === 'refreshed') {
           this.$toast.success(this.$strings.ToastCloudflareSessionRefreshedTryAgain)
         } else if (status === 'failed') {
