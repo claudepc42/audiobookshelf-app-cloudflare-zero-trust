@@ -108,6 +108,9 @@ class AbsAudioPlayer : Plugin() {
         }
 
         override fun onMediaItemHistoryUpdated(mediaItemHistory:MediaItemHistory) {
+          // Only the history page and the Session History modal listen, and only while open. Serializing
+          // the whole history for nobody was the cost of every 15-second save.
+          if (!hasListeners("onMediaItemHistoryUpdated")) return
           notifyListeners("onMediaItemHistoryUpdated", JSObject(jacksonMapper.writeValueAsString(mediaItemHistory)))
         }
 
@@ -125,6 +128,11 @@ class AbsAudioPlayer : Plugin() {
     val ret = JSObject()
     ret.put("value", value)
     notifyListeners(evtName, ret)
+  }
+
+  override fun handleOnDestroy() {
+    castManager?.detach()
+    super.handleOnDestroy()
   }
 
   override fun handleOnPause() {
@@ -229,7 +237,7 @@ class AbsAudioPlayer : Plugin() {
             return call.resolve(JSObject("{\"error\":\"Podcast episode not found\"}"))
           }
         }
-        if (!it.hasTracks(episode)) {
+        if (!it.hasTracks(mainActivity, episode)) {
           return call.resolve(JSObject("{\"error\":\"No audio files found on device. Download book again to fix.\"}"))
         }
 
@@ -325,10 +333,10 @@ class AbsAudioPlayer : Plugin() {
 
   @PluginMethod
   fun seek(call: PluginCall) {
-    val time:Int = call.getInt("value", 0) ?: 0 // Value in seconds
+    val time: Double = call.getDouble("value", 0.0) ?: 0.0 // Value in seconds, fractional
     Log.d(tag, "seek action to $time")
     Handler(Looper.getMainLooper()).post {
-      playerNotificationService.seekPlayer(time * 1000L) // convert to ms
+      playerNotificationService.seekPlayer((time * 1000L).toLong())
       call.resolve()
     }
   }

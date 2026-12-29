@@ -2,6 +2,12 @@
 // custom series descriptions, user avatar extensions) — one call covers every
 // series card/header/avatar in the app. NH source: nhScFetch()
 // (enhancements.js:4247-4263).
+// One request at a time for the whole app. This used to be a flag on each component, so a page of
+// series cards sent one identical request per card until the first answer arrived.
+let sharedSeriesMetaPromise = null
+let sharedSeriesMetaEpoch = -1
+const SERIES_META_RETRY_MS = 60000
+
 export default {
   computed: {
     // LazySeriesCard mounts its card instances manually (`new
@@ -16,6 +22,7 @@ export default {
     },
     nhSeriesCoverUrl() {
       return (seriesId) => {
+        if (!this.nhStore?.getters.nhServerFeaturesOn) return null
         const ext = this.nhStore?.state.nhSeriesCovers?.[seriesId]
         if (!ext) return null
         // Used directly as a CSS background-image url(), not routed through
@@ -29,31 +36,58 @@ export default {
   },
   methods: {
     ensureNhSeriesMeta() {
-      if (!this.nhStore || this.nhStore.state.nhSeriesCovers || this._fetchingSeriesMeta) return
-      this._fetchingSeriesMeta = true
-      this.$nativeHttp
+      const state = this.nhStore?.state
+      if (!state || state.nhSeriesCovers) return
+      // This server has no NanoHive backend (or the user turned the server features off)
+      if (!this.nhStore.getters.nhServerFeaturesOn) return
+      // One in flight per cache epoch: a request left over from before a server switch must neither
+      // block the new server's fetch nor fill its caches
+      if (sharedSeriesMetaPromise && sharedSeriesMetaEpoch === state.nhCacheEpoch) return
+      // A failed fetch is retried after a minute, not stored as "loaded and empty" for the session
+      if (Date.now() < state.nhSeriesMetaRetryAt) return
+      // Cards mounted by hand have no parent, so Nuxt's injected $nativeHttp is not there and every
+      // card threw a TypeError here. The shelves that mount normally do the fetch.
+      if (!this.$nativeHttp) return
+      const store = this.nhStore
+      const epoch = state.nhCacheEpoch
+      const promise = this.$nativeHttp
         .get('/_nh/api/series-meta')
         .then((res) => {
-          this.nhStore.commit('setNhSeriesMeta', { covers: res?.covers, descs: res?.descs, avatars: res?.avatars })
+          if (store.state.nhCacheEpoch !== epoch) return
+          store.commit('setNhSeriesMeta', { covers: res?.covers, descs: res?.descs, avatars: res?.avatars })
         })
         .catch(() => {
-          this.nhStore.commit('setNhSeriesMeta', { covers: {}, descs: {}, avatars: {} })
+          if (store.state.nhCacheEpoch !== epoch) return
+          store.commit('setNhSeriesMetaRetryAt', Date.now() + SERIES_META_RETRY_MS)
         })
+        .finally(() => {
+          if (sharedSeriesMetaPromise === promise) sharedSeriesMetaPromise = null
+        })
+      sharedSeriesMetaPromise = promise
+      sharedSeriesMetaEpoch = epoch
     },
-    // Returns the custom description text once loaded, null while pending/absent.
+    // Reads the custom description text if it has been loaded, null otherwise. Read-only, so it's
+    // safe to call while rendering; ensureNhSeriesDescText does the fetching.
     // NH source: nhSdText() (enhancements.js:4268-4279).
     nhSeriesDescText(seriesId) {
-      if (!seriesId || !this.nhStore?.state.nhSeriesDescs?.[seriesId]) return null
-      const cached = this.nhStore.state.nhSeriesDescText[seriesId]
-      if (cached !== undefined) return cached || null
-      this.nhStore.commit('setNhSeriesDescText', { seriesId, text: '' })
+      if (!seriesId || !this.nhStore?.getters.nhServerFeaturesOn || !this.nhStore.state.nhSeriesDescs?.[seriesId]) return null
+      return this.nhStore.state.nhSeriesDescText[seriesId] || null
+    },
+    // Starts the fetch for a series' custom description (once per series)
+    ensureNhSeriesDescText(seriesId) {
+      if (!seriesId || !this.nhStore?.getters.nhServerFeaturesOn || !this.nhStore.state.nhSeriesDescs?.[seriesId]) return
+      if (this.nhStore.state.nhSeriesDescText[seriesId] !== undefined) return
+      const store = this.nhStore
+      store.commit('setNhSeriesDescText', { seriesId, text: '' })
       this.$nativeHttp
         .get(`/_nh/series-desc/${seriesId}.txt`)
         .then((text) => {
-          this.nhStore.commit('setNhSeriesDescText', { seriesId, text: String(text || '').trim() })
+          store.commit('setNhSeriesDescText', { seriesId, text: String(text || '').trim() })
         })
-        .catch(() => {})
-      return null
+        .catch(() => {
+          // Let the next visit try again
+          store.commit('setNhSeriesDescText', { seriesId, text: undefined })
+        })
     },
     nhAvatarUrl(userId) {
       // A non-admin's own picked photo never reaches the server (admin-only write
@@ -63,6 +97,7 @@ export default {
       const isMe = userId && userId === this.nhStore?.state.user?.user?.id
       if (isMe && localDataUrl) return localDataUrl
 
+      if (!this.nhStore?.getters.nhServerFeaturesOn) return null
       const ext = this.nhStore?.state.nhAvatars?.[userId]
       if (!ext) return null
       // Same reasoning as nhSeriesCoverUrl above — used directly as an <img>

@@ -11,7 +11,9 @@
 </template>
 
 <script>
+import savedPageRefresh from '@/mixins/savedPageRefresh'
 export default {
+  mixins: [savedPageRefresh],
   data() {
     return {
       authors: [],
@@ -34,8 +36,14 @@ export default {
         return
       }
       this.loadedLibraryId = this.currentLibraryId
+      const libraryId = this.currentLibraryId
+      this.watchFresh(`/api/libraries/${libraryId}/authors`, (response) => {
+        if (this.currentLibraryId !== libraryId) return
+        this.authors = response.authors
+        this.$eventBus.$emit('bookshelf-total-entities', this.authors.length)
+      })
       this.authors = await this.$nativeHttp
-        .get(`/api/libraries/${this.currentLibraryId}/authors`)
+        .get(`/api/libraries/${libraryId}/authors`)
         .then((response) => response.authors)
         .catch((error) => {
           console.error('Failed to load authors', error)

@@ -5,7 +5,7 @@
         <div class="absolute cover-bg" ref="coverBg" />
       </div>
 
-      <img v-if="fullCoverUrl" ref="cover" :src="fullCoverUrl" loading="lazy" @error="imageError" @load="imageLoaded" class="w-full h-full absolute top-0 left-0 z-10 duration-300 transition-opacity" :style="{ opacity: imageReady ? 1 : 0 }" :class="(showCoverBg && hasCover) || noBg ? 'object-contain' : 'object-fill'" />
+      <img v-if="fullCoverUrl" ref="cover" :src="imgSrc" loading="lazy" @error="imageError" @load="imageLoaded" class="w-full h-full absolute top-0 left-0 z-10 duration-300 transition-opacity" :style="{ opacity: imageReady ? 1 : 0 }" :class="(showCoverBg && hasCover) || noBg ? 'object-contain' : 'object-fill'" />
 
       <div v-show="loading && libraryItem" class="absolute top-0 left-0 h-full w-full flex items-center justify-center">
         <p class="text-center" :style="{ fontSize: 0.75 * sizeMultiplier + 'rem' }">{{ title }}</p>
@@ -35,6 +35,9 @@
 
 <script>
 import { Capacitor } from '@capacitor/core'
+import { scheduleCoverRetry, isOffline } from '@/plugins/imageRetry'
+
+const MAX_RETRIES = 5
 
 export default {
   props: {
@@ -56,12 +59,25 @@ export default {
       loading: true,
       imageFailed: false,
       showCoverBg: false,
-      imageReady: false
+      imageReady: false,
+      retryCount: 0,
+      cancelRetry: null,
+      // What the <img> shows: the saved copy of the cover (object URL) or, when it could not be saved, the live URL.
+      // Empty until $coverCache has found it (a moment, since saved copies are on the phone).
+      resolvedSrc: null
     }
   },
   watch: {
     cover() {
       this.imageFailed = false
+      this.retryCount = 0
+    },
+    // Immediate: also runs when the card is first built
+    fullCoverUrl: {
+      immediate: true,
+      handler(url) {
+        this.startCover(url)
+      }
     }
   },
   computed: {
@@ -119,6 +135,13 @@ export default {
       var store = this.$store || this.$nuxt.$store
       return store.getters['globals/getLibraryItemCoverSrc'](this.libraryItem, this.placeholderUrl, this.raw)
     },
+    // A live URL gets a retry counter added, so the browser makes a new request after a failed load
+    imgSrc() {
+      const src = this.resolvedSrc
+      if (!src) return undefined
+      if (!this.retryCount || src.startsWith('blob:')) return src
+      return `${src}${src.includes('?') ? '&' : '?'}retry=${this.retryCount}`
+    },
     cover() {
       return this.media.coverPath || this.placeholderUrl
     },
@@ -136,14 +159,36 @@ export default {
       if (this.sizeMultiplier < 0.5) return 0
       return this.sizeMultiplier
     },
+    // Saved size to use: small covers (lists, search results, collection thumbnails) take the light 500 px copy,
+    // big ones (book page) the 1000 px copy. Full-screen and player views pass `raw` and get the original.
+    coverTier() {
+      return this.width > 160 ? 'mid' : 'card'
+    },
     authorBottom() {
       return 0.75 * this.sizeMultiplier
     }
   },
   methods: {
+    // Saved copy first (no request), then a freshly saved one, then the live URL; see plugins/coverCache.js
+    startCover(url) {
+      this.stopCover()
+      this.resolvedSrc = null
+      if (!url) return
+      this.stopCoverCb = this.$coverCache.use(
+        url,
+        (src) => {
+          this.resolvedSrc = src
+        },
+        this.coverTier
+      )
+    },
+    stopCover() {
+      if (this.stopCoverCb) this.stopCoverCb()
+      this.stopCoverCb = null
+    },
     setCoverBg() {
-      if (this.$refs.coverBg) {
-        this.$refs.coverBg.style.backgroundImage = `url("${this.fullCoverUrl}")`
+      if (this.$refs.coverBg && this.resolvedSrc) {
+        this.$refs.coverBg.style.backgroundImage = `url("${this.resolvedSrc}")`
       }
     },
     imageLoaded() {
@@ -165,15 +210,51 @@ export default {
         }
       }
 
+      // Shown from the live URL (the copy could not be saved earlier): try to save one for next time
+      if (!this.isLocal && !this.downloadCover && this.resolvedSrc && !this.resolvedSrc.startsWith('blob:')) this.$coverCache?.remember(this.fullCoverUrl, this.coverTier)
+
       this.$emit('imageLoaded', this.fullCoverUrl)
     },
     imageError(err) {
-      this.loading = false
       console.error('ImgError', err)
+      // The saved copy itself would not load: forget it and use the live cover
+      if (this.resolvedSrc && this.resolvedSrc.startsWith('blob:')) {
+        this.$coverCache?.forget(this.fullCoverUrl)
+        this.resolvedSrc = this.fullCoverUrl
+        return
+      }
+      // Server covers can fail only because the connection dropped (dead zone), and a failed image is
+      // never re-requested on its own. Retry with a growing delay before showing the failed state.
+      // Offline: wait for the 'online' event (onOnline) instead of sending requests that cannot succeed.
+      // The retry timer is shared with the other places showing the same cover (plugins/imageRetry.js).
+      if (!this.isLocal && !this.downloadCover && this.retryCount < MAX_RETRIES && !isOffline()) {
+        if (this.cancelRetry) this.cancelRetry()
+        this.cancelRetry = scheduleCoverRetry(this.fullCoverUrl, this.retryCount, () => {
+          this.retryCount++
+        })
+        return
+      }
+      this.loading = false
       this.imageFailed = true
+    },
+    // The connection came back: give a cover that ran out of retries a fresh start
+    onOnline() {
+      if (!this.imageFailed) return
+      this.imageFailed = false
+      this.loading = true
+      this.retryCount++
+      // Start over: with the connection back, the copy can be saved now
+      this.startCover(this.fullCoverUrl)
     }
   },
-  mounted() {}
+  mounted() {
+    window.addEventListener('online', this.onOnline)
+  },
+  beforeDestroy() {
+    if (this.cancelRetry) this.cancelRetry()
+    this.stopCover()
+    window.removeEventListener('online', this.onOnline)
+  }
 }
 </script>
 

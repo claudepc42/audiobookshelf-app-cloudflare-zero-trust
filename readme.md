@@ -60,7 +60,7 @@ Session tokens are encrypted at rest, not stored in plaintext — see [Security 
 
 ### 2. Custom HTTP headers (service tokens / advanced)
 
-For service tokens or other header-gated reverse proxies, tap **Custom Headers** below the Submit button to enter headers manually (e.g. `CF-Access-Client-Id` / `CF-Access-Client-Secret`). Headers entered this way skip the WebView SSO detection entirely, and are sent with every request the app makes — login, browsing, streaming, downloads, background sync, and live updates.
+For service tokens or other header-gated reverse proxies, tap **Custom Headers** below the Submit button to enter headers manually (e.g. `CF-Access-Client-Id` / `CF-Access-Client-Secret`). Headers entered this way skip the WebView SSO detection entirely, and are sent with every request to your server's main address — login, browsing, streaming, downloads, background sync, and live updates. They are not sent to the LAN address (§5): LAN traffic doesn't pass through Cloudflare, so they would do nothing there. Names and values are checked when you add them (a stray space or a non-ASCII character would make every request fail).
 
 ### 3. Auto-connect on cold start
 
@@ -80,7 +80,7 @@ When adding or editing a server, an optional **LAN address** field appears below
 
 When you're home, the app automatically routes streaming and downloads through the LAN address — full local network speed, no Cloudflare overhead, no bandwidth cap. Away from home, it falls back to your main address automatically. One server entry the whole time — no duplicate configs to manage.
 
-Downloads use an in-app client rather than the Android system Download Manager, so they get full LAN speed too instead of being throttled by VPN split-tunneling.
+Downloads over the LAN address (plain `http://`) use an in-app client rather than the Android system Download Manager, so they get full LAN speed too instead of being throttled by VPN split-tunneling. Downloads from your main (`https://`) address still use the system Download Manager. If any file of a book fails, nothing is added and you're told how many failed, instead of getting a book with a broken track.
 
 > **Typical result:** streaming and downloads at 50–250 MB/s on a gigabit LAN, automatically, with zero extra setup after the initial field is filled in.
 
@@ -115,8 +115,10 @@ Toggle it on or off anytime from the side menu (hamburger icon → **NanoHive** 
 ### What's included
 
 - 12 base color themes, a full accent-color picker, and 16 selectable fonts — all live in an in-app customization panel (side menu → **Customizations**), no server-side config needed
-- A "Pick up where you left off" hero carousel on the home screen — swipeable, with auto-advance, now including podcast libraries
+- A "Pick up where you left off" hero carousel on the home screen — swipeable, with auto-advance, now including podcast libraries, and each slide can be dismissed (remove from Continue Listening, or reset progress) right from the carousel
 - An expanded **Recent Series** shelf (stock Audiobookshelf caps this shelf at a handful of items)
+- Series completion badges — a checkmark once every book in a series is finished, a partial ring otherwise — on both the series grid and the series detail page
+- Library at a Glance, an admin stats tile on the Stats page (total books, authors, series, duration, size)
 - Cinematic blurred-cover backgrounds behind the home, item detail, and series detail screens
 - Diagonal stacked-cover art for series and collections, with a book-count badge
 - Restyled mini player, with touched-up fullscreen player and reader toolbar
@@ -146,7 +148,7 @@ Toggle it on or off anytime from the side menu (hamburger icon → **NanoHive** 
 
 ## Installing
 
-1. Download `app-release-signed.apk` from the [Releases page](https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases/latest).
+1. Download the APK file from the [Releases page](https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases/latest).
 2. If you have the Play Store version or a previous build signed with a different key installed, **uninstall it first** before installing this APK.
 3. Allow installation from unknown sources if prompted.
 

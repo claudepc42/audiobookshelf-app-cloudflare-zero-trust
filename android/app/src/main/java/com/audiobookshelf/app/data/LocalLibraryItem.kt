@@ -80,7 +80,7 @@ class LocalLibraryItem(
   }
 
   @JsonIgnore
-  fun hasTracks(episode:PodcastEpisode?): Boolean {
+  fun hasTracks(ctx: Context, episode:PodcastEpisode?): Boolean {
     var audioTracks = media.getAudioTracks() as MutableList<AudioTrack>
     if (episode != null) { // Get podcast episode audio track
       episode.audioTrack?.let { at -> mutableListOf(at) }?.let { tracks -> audioTracks = tracks }
@@ -91,13 +91,16 @@ class LocalLibraryItem(
       if (it.metadata === null) {
         return false
       }
-      // Check that file exists
-      val file = File(it.metadata!!.path)
-      if (!file.exists()) {
+      if (!trackExists(ctx, it.contentUrl, it.metadata!!.path)) {
         return false
       }
     }
     return true
+  }
+
+  @JsonIgnore
+  private fun trackExists(ctx: Context, contentUrl: String?, path: String): Boolean {
+    return LocalFile("", null, contentUrl ?: "", "", path, null, 0).exists(ctx)
   }
 
   @JsonIgnore
@@ -108,7 +111,7 @@ class LocalLibraryItem(
     // Get current progress for local media
     val mediaProgressId = if (localEpisodeId.isNullOrEmpty()) id else "$id-$localEpisodeId"
     val mediaProgress = DeviceManager.dbManager.getLocalMediaProgress(mediaProgressId)
-    val currentTime = mediaProgress?.currentTime ?: 0.0
+    val currentTime = if (mediaProgress?.isFinished == true) 0.0 else mediaProgress?.currentTime ?: 0.0
 
 
     val mediaMetadata = media.metadata
@@ -126,6 +129,29 @@ class LocalLibraryItem(
 
     val dateNow = System.currentTimeMillis()
     return PlaybackSession(sessionId,serverUserId,libraryItemId,episode?.serverEpisodeId, mediaType, mediaMetadata, deviceInfo,chapters ?: mutableListOf(), displayTitle, authorName,null,duration,PLAYMETHOD_LOCAL,dateNow,0L,0L, audioTracks,currentTime,null,this,localEpisodeId,serverConnectionConfigId, serverAddress, "exo-player")
+  }
+
+  // Create local media progress from server progress when this item (or episode) has not been played on the device yet
+  @JsonIgnore
+  fun createLocalMediaProgress(serverMediaProgress:MediaProgress, localEpisodeId:String?):LocalMediaProgress {
+    return LocalMediaProgress(
+      id = if (localEpisodeId.isNullOrEmpty()) id else "$id-$localEpisodeId",
+      localLibraryItemId = id,
+      localEpisodeId = localEpisodeId,
+      duration = serverMediaProgress.duration,
+      progress = serverMediaProgress.progress,
+      currentTime = serverMediaProgress.currentTime,
+      isFinished = serverMediaProgress.isFinished,
+      ebookLocation = serverMediaProgress.ebookLocation,
+      ebookProgress = serverMediaProgress.ebookProgress,
+      lastUpdate = serverMediaProgress.lastUpdate,
+      startedAt = serverMediaProgress.startedAt,
+      finishedAt = serverMediaProgress.finishedAt,
+      serverConnectionConfigId = serverConnectionConfigId,
+      serverAddress = serverAddress,
+      serverUserId = serverUserId,
+      libraryItemId = libraryItemId,
+      episodeId = serverMediaProgress.episodeId)
   }
 
   @JsonIgnore

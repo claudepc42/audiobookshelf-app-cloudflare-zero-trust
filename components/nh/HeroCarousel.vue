@@ -6,8 +6,8 @@
       v-for="(slide, i) in slides"
       :key="`bg-${slide.id}`"
       class="nh-slide-bg absolute inset-0 transition-opacity duration-700"
+      v-saved-cover:full.bg="coverSrc(slide)"
       :style="{
-        backgroundImage: `url(${coverSrc(slide)})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         opacity: activeIndex === i ? 1 : 0,
@@ -27,6 +27,7 @@
       v-for="(slide, i) in slides"
       :key="`content-${slide.id}`"
       ref="slideEl"
+      :data-slide-index="i"
       class="absolute inset-0 z-20 flex flex-col px-5 pt-5 pb-5"
       :style="slideStyle(i)"
     >
@@ -34,7 +35,24 @@
            "Your books are waiting", not "Pick up where you left off" (that string
            is actually t.fallbackDesc, a different string entirely, used for the
            description text when an item has none of its own). -->
-      <p class="text-xs font-semibold flex-shrink-0" style="color: var(--nh-amber); text-transform: uppercase; letter-spacing: 0.13em">{{ $strings.LabelYourBooksAreWaiting }}</p>
+      <div class="flex items-center justify-between flex-shrink-0">
+        <p class="text-xs font-semibold" style="color: var(--nh-amber); text-transform: uppercase; letter-spacing: 0.13em">{{ $strings.LabelYourBooksAreWaiting }}</p>
+        <!-- NH source: nhHeroConfirm()/nhHeroHide()/nhHeroResetProgress()
+             (enhancements.js:3626-3736) — a dismiss control was missing here
+             entirely; "Reset Progress" itself already exists elsewhere in
+             this app (ItemMoreMenuModal's clearProgressClick), this just adds
+             the second, non-destructive "Remove from Continue Listening"
+             option and a single entry point for both from the carousel. -->
+        <button
+          type="button"
+          class="flex items-center justify-center rounded-full flex-shrink-0"
+          style="width: 26px; height: 26px; background: rgba(255,255,255,0.08)"
+          :aria-label="$strings.ButtonRemove"
+          @click.stop="openSlideMenu(slide)"
+        >
+          <span class="material-symbols" style="font-size: 1.05rem; color: #d8cfc2">close</span>
+        </button>
+      </div>
 
       <!-- Main row: text LEFT, cover RIGHT -->
       <div class="flex gap-4 mt-2 flex-1 min-h-0" @click="openItem(slide)">
@@ -129,11 +147,13 @@
              for the reserved stack (label+gap+title+author+pills+description
              +gap+Continue) so the cover's bottom lands 10px above the bar. -->
         <img
-          :src="coverSrc(slide)"
+          v-saved-cover:mid="coverSrc(slide)"
           class="object-cover flex-shrink-0"
           style="width: 128px; height: 205px; border-radius: 14px; box-shadow: 0 14px 44px rgba(0,0,0,0.72); align-self: flex-start; margin-top: 7px"
           :alt="itemTitle(slide)"
           loading="lazy"
+          @error="coverFailed"
+          @load="coverLoaded"
         />
       </div>
 
@@ -189,10 +209,30 @@
         <span class="material-symbols" style="font-size: 1.35rem; color: #d8cfc2">{{ heroPaused ? 'play_arrow' : 'pause' }}</span>
       </button>
     </div>
+
+    <!-- NH source: nhHeroConfirm() (enhancements.js:3626-3688) — Cancel plus two
+         choices, "Hide" (keeps progress) styled as the default/safe one. -->
+    <div v-if="menuSlide" class="fixed inset-0 z-50 flex items-end justify-center" style="background: rgba(0,0,0,0.55)" @click.self="closeSlideMenu">
+      <div class="w-full rounded-t-2xl pb-6 pt-2" style="background: #1c1a17; max-width: 480px">
+        <div class="mx-auto mb-3 rounded-full" style="width: 36px; height: 4px; background: rgba(255,255,255,0.2)" />
+        <button type="button" class="w-full text-left px-5 py-3 text-sm" style="color: #f4eee2" @click="removeFromContinueListening(menuSlide)">
+          {{ isEbookOnly(menuSlide) ? $strings.ButtonRemoveFromContinueReading : $strings.ButtonRemoveFromContinueListening }}
+        </button>
+        <button type="button" class="w-full text-left px-5 py-3 text-sm" style="color: #e2685c" @click="resetProgress(menuSlide)">
+          {{ $strings.ButtonResetProgress }}
+        </button>
+        <button type="button" class="w-full text-left px-5 py-3 text-sm" style="color: #9a9085" @click="closeSlideMenu">
+          {{ $strings.ButtonCancel }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 
 <script>
+import { Dialog } from '@capacitor/dialog'
+import { retryImageLoad, rememberCover } from '@/plugins/imageRetry'
+
 export default {
   props: {
     slides: {
@@ -235,7 +275,8 @@ export default {
       // manual pause is a persisted PREFERENCE, not per-visit state (the
       // carousel rebuilds on every return to Home, so a component-local
       // variable alone would silently un-pause itself on navigation).
-      heroPaused: false
+      heroPaused: false,
+      menuSlide: null
     }
   },
   watch: {
@@ -243,6 +284,13 @@ export default {
       if (this.activeIndex >= newVal.length) this.activeIndex = 0
       this.restartTimer()
       this.publishActiveCover()
+      this.syncAdvanceTimer()
+    },
+    advanceSeconds() {
+      this.syncAdvanceTimer()
+    },
+    heroPaused() {
+      this.syncAdvanceTimer()
     },
     activeIndex() {
       this.publishActiveCover()
@@ -267,8 +315,18 @@ export default {
     this.velocitySamples = []
     this.rafId = null
     this.dragMovedClearTimeout = null
+    // Plain (non-reactive) cache for work that doesn't change between renders
+    this.descriptionCache = new Map()
   },
   methods: {
+    // Keep a saved copy of each cover that loads
+    coverLoaded(e) {
+      rememberCover(e.target)
+    },
+    // A cover that failed to load (no signal) shows its saved copy, or is requested again a few times
+    coverFailed(e) {
+      retryImageLoad(e.target)
+    },
     publishActiveCover() {
       const slide = this.slides[this.activeIndex]
       if (!slide) return
@@ -333,8 +391,12 @@ export default {
       // structure instead of literal characters, without ever inserting the
       // raw HTML into the live document — DOMParser's parsed document is
       // inert, so embedded scripts/event handlers never execute.
+      const cached = this.descriptionCache.get(raw)
+      if (cached !== undefined) return cached
       const doc = new DOMParser().parseFromString(raw, 'text/html')
-      return doc.body.textContent || ''
+      const text = doc.body.textContent || ''
+      this.descriptionCache.set(raw, text)
+      return text
     },
     itemDuration(item) {
       const dur = item.media?.duration
@@ -401,8 +463,19 @@ export default {
       if (this.dragMoved) return
       this.$router.push(`/item/${item.id}`)
     },
+    // NH source has no equivalent (its carousel is injected JS over the web
+    // client, which never has a local download to prefer). This mirrors
+    // pages/item/_id/index.vue's own audiobook play logic instead: when a
+    // local download exists, play-item must carry ITS id, not the server
+    // item's — AbsAudioPlayer.prepareLibraryItem() decides local-vs-stream
+    // purely by whether the id it's given starts with "local", so passing
+    // the server id here always streamed over the network even for a fully
+    // downloaded book. serverLibraryItemId is still passed through so
+    // casting (which can't play a local file) can fall back to it.
     continueItem(item) {
-      this.$eventBus.$emit('play-item', { libraryItemId: item.id })
+      const hasLocal = !!item.localLibraryItem
+      const libraryItemId = hasLocal && !this.$store.state.isCasting ? item.localLibraryItem.id : item.id
+      this.$eventBus.$emit('play-item', { libraryItemId, serverLibraryItemId: item.id })
     },
     // Ebook-only items have no audio to hand to the play-item event bus at
     // all — route to the item page instead, where the real Read button
@@ -411,6 +484,62 @@ export default {
     // component needs).
     readItem(item) {
       this.$router.push(`/item/${item.id}`)
+    },
+    openSlideMenu(slide) {
+      this.menuSlide = slide
+    },
+    closeSlideMenu() {
+      this.menuSlide = null
+    },
+    // NH source: nhHeroHide() (enhancements.js:3692-3708) — a real ABS endpoint
+    // (not NH-proxy), keeps the progress record, just drops it off this shelf.
+    async removeFromContinueListening(slide) {
+      const prog = this._getProgress(slide)
+      if (!prog?.id) {
+        this.closeSlideMenu()
+        return
+      }
+      const res = await this.$nativeHttp.get(`/api/me/progress/${prog.id}/remove-from-continue-listening`).catch((error) => {
+        console.error('Failed to remove from continue listening', error)
+        this.$toast.error(this.$strings.ToastFailedToUpdate)
+        return null
+      })
+      this.closeSlideMenu()
+      if (res === null) return
+      this.$emit('slide-removed', slide.id)
+    },
+    // NH source: nhHeroResetProgress() (enhancements.js:3716-3736) — the
+    // destructive twin; this app already has the same DELETE call elsewhere
+    // (ItemMoreMenuModal's clearProgressClick), reused here via the same
+    // confirm-before-destroy pattern rather than a second implementation.
+    async resetProgress(slide) {
+      const prog = this._getProgress(slide)
+      if (!prog?.id) {
+        this.closeSlideMenu()
+        return
+      }
+      this.closeSlideMenu()
+      const { value } = await Dialog.confirm({
+        title: this.$strings.HeaderConfirm,
+        message: this.$strings.MessageConfirmDiscardProgress
+      })
+      if (!value) return
+      const res = await this.$nativeHttp.delete(`/api/me/progress/${prog.id}`).catch((error) => {
+        console.error('Failed to reset progress', error)
+        this.$toast.error(this.$strings.ToastFailedToUpdate)
+        return null
+      })
+      if (res === null) return
+      // Same as ItemMoreMenuModal's reset: the downloaded copy keeps its own progress, which would be
+      // resumed and synced back to the server, undoing the reset
+      const localProgress = this.$store.getters['globals/getLocalMediaProgressByServerItemId'](slide.id)
+      if (localProgress) {
+        await this.$db.removeLocalMediaProgress(localProgress.id)
+        this.$store.commit('globals/removeLocalMediaProgressForItem', localProgress.id)
+      }
+      this.$store.commit('user/removeMediaProgress', prog.id)
+      this.$toast.success(this.$strings.ToastProgressReset)
+      this.$emit('slide-removed', slide.id)
     },
     goTo(i) {
       this.activeIndex = i
@@ -440,6 +569,17 @@ export default {
       this.lastAdvanceTime = Date.now()
       this.firstTouchTime = 0
       this.lastUserTouchTime = 0
+    },
+    // The once-a-second check only needs to run while the carousel can advance by itself: more than
+    // one slide, auto-advance on, and not paused
+    syncAdvanceTimer() {
+      const canAdvance = !this.heroPaused && this.advanceSeconds > 0 && this.slides.length > 1
+      if (canAdvance && !this.advanceInterval) {
+        this.advanceInterval = setInterval(this.checkAutoAdvance, 1000)
+      } else if (!canAdvance && this.advanceInterval) {
+        clearInterval(this.advanceInterval)
+        this.advanceInterval = null
+      }
     },
     checkAutoAdvance() {
       if (this.heroPaused) return
@@ -541,10 +681,18 @@ export default {
       if (!els) return
       const cardWidth = this.$el ? this.$el.offsetWidth : 300
       const px = this.dragOffset
+      // Vue 2 keeps a v-for ref array in the order the elements were first created, not in slide
+      // order: after the slides reorder (the book just played moves to the front) els[i] is a
+      // different slide's element, so the drag moved the wrong card and left the right one stuck.
+      // Each element carries its current index instead.
+      const byIndex = {}
+      els.forEach((e) => {
+        byIndex[e.dataset.slideIndex] = e
+      })
       this.slides.forEach((_, i) => {
         const diff = i - this.activeIndex
         if (Math.abs(diff) > 1) return // stays hidden/untouched, per slideStyle()
-        const el = els[i]
+        const el = byIndex[i]
         if (!el) return
         el.style.transition = 'none'
         el.style.transform = `translateX(calc(${diff * 100}% + ${px}px))`
@@ -632,7 +780,7 @@ export default {
       // localStorage unavailable — default to not paused
     }
     this.lastAdvanceTime = Date.now()
-    this.advanceInterval = setInterval(this.checkAutoAdvance, 1000)
+    this.syncAdvanceTimer()
     this.publishActiveCover()
   },
   beforeDestroy() {

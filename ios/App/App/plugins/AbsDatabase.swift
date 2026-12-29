@@ -185,8 +185,9 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
 
         call.resolve([
             "serverConnectionConfigs": configs.map { config in
-                let headers = config.id == activeId ? Store.customHeaders : nil
-                return convertServerConnectionConfigToJSON(config: config, customHeaders: headers)
+                // Every saved server's headers, not only the active one's: without its CF cookie a saved server
+                // doesn't count as a Cloudflare connection, and connecting to it again fails
+                return convertServerConnectionConfigToJSON(config: config, customHeaders: secureStorage.getCustomHeaders(serverConnectionConfigId: config.id))
             },
             "lastServerConnectionConfigId": activeId as Any,
             "deviceSettings": deviceSettingsToJSON(settings: settings)

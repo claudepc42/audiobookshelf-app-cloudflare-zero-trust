@@ -32,16 +32,32 @@
 
 <script>
 // Ported from NH source: enhancements.js "finished-book tools" (nhFdRows,
-// nhFdPatch, NH_ALMOST_MIN = 0.97). Both actions go through ABS's own native
-// PATCH /api/me/progress/:id — confirmed no NH-proxy dependency, see
+// nhFdPatch). Both actions go through ABS's own native PATCH
+// /api/me/progress/:id — confirmed no NH-proxy dependency, see
 // NANOHIVE_2.0_UPDATE_PLAN.md section 2.
-const ALMOST_MIN = 0.97
+//
+// almostDone's filter mirrors nhAmfList() (enhancements.js:12183, NH v2.4.0+ —
+// this app was originally ported against NH's older, cruder 0.97-only
+// threshold before NH itself tightened it): ALMOST_MIN dropped to 0.94, plus
+// three guards NH added after the fact that the old threshold-only version
+// didn't have — ALMOST_IDLE (only surface a book once you've genuinely
+// stepped away from it, not the moment it crosses the threshold), the
+// "something else is more recent" check (idle isn't enough on its own — the
+// whole app could just be unused; this confirms you moved on to another book
+// instead), and excluding podcast episode progress entirely (an episode
+// sitting at 94%+ isn't an "almost-done book").
+const ALMOST_MIN = 0.94
+const ALMOST_IDLE = 3 * 24 * 3600 * 1000
 
 export default {
   data() {
     return {
       titles: {}
     }
+  },
+  created() {
+    // Deliberately not reactive: only the answers (titles) should re-render
+    this.requestedTitles = new Set()
   },
   computed: {
     showTools() {
@@ -50,19 +66,47 @@ export default {
     mediaProgress() {
       return this.$store.state.user.user?.mediaProgress || []
     },
-    recentlyFinished() {
+    recentlyFinishedRaw() {
       return this.mediaProgress
         .filter((p) => p?.isFinished && p.libraryItemId)
         .sort((a, b) => (b.finishedAt || b.lastUpdate || 0) - (a.finishedAt || a.lastUpdate || 0))
         .slice(0, 6)
-        .map((p) => ({ libraryItemId: p.libraryItemId, finishedAt: p.finishedAt, title: this.titleFor(p.libraryItemId) }))
+        .map((p) => ({ libraryItemId: p.libraryItemId, finishedAt: p.finishedAt }))
+    },
+    recentlyFinished() {
+      return this.recentlyFinishedRaw.map((r) => ({ ...r, title: this.titleFor(r.libraryItemId) }))
+    },
+    // Every book either list shows, so its title can be fetched once from a watcher
+    // (a computed must not start requests: it re-runs on every progress update)
+    neededTitleIds() {
+      return [...new Set([...this.recentlyFinishedRaw.map((r) => r.libraryItemId), ...this.almostDoneRaw.map((r) => r.libraryItemId)])]
     },
     almostDone() {
-      return this.mediaProgress
-        .filter((p) => p && !p.isFinished && p.libraryItemId && p.progress >= ALMOST_MIN && p.progress < 1)
-        .sort((a, b) => (b.progress || 0) - (a.progress || 0))
+      return this.almostDoneRaw.map((r) => ({ ...r, title: this.titleFor(r.libraryItemId) }))
+    },
+    almostDoneRaw() {
+      const now = Date.now()
+      const list = this.mediaProgress
+      return list
+        .filter((p) => {
+          if (!p || p.isFinished || !p.libraryItemId || p.episodeId) return false
+          const progress = Math.max(p.progress || 0, p.ebookProgress || 0)
+          if (progress < ALMOST_MIN || progress >= 1) return false
+          const lastUpdate = p.lastUpdate || 0
+          if (now - lastUpdate < ALMOST_IDLE) return false
+          return list.some((o) => o && o !== p && o.libraryItemId && (o.lastUpdate || 0) > lastUpdate)
+        })
+        .sort((a, b) => (b.lastUpdate || 0) - (a.lastUpdate || 0))
         .slice(0, 6)
-        .map((p) => ({ libraryItemId: p.libraryItemId, progress: p.progress, title: this.titleFor(p.libraryItemId) }))
+        .map((p) => ({ libraryItemId: p.libraryItemId, progress: Math.max(p.progress || 0, p.ebookProgress || 0) }))
+    }
+  },
+  watch: {
+    neededTitleIds: {
+      immediate: true,
+      handler(ids) {
+        ids.forEach((id) => this.fetchTitle(id))
+      }
     }
   },
   methods: {
@@ -75,12 +119,15 @@ export default {
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     },
     titleFor(libraryItemId) {
-      if (this.titles[libraryItemId]) return this.titles[libraryItemId]
-      this.fetchTitle(libraryItemId)
-      return '…'
+      return this.titles[libraryItemId] || '…'
     },
     async fetchTitle(libraryItemId) {
-      if (this.titles[libraryItemId]) return
+      // Each book is looked up once. One that fails (e.g. deleted from the server: 404) isn't asked
+      // about again on every progress update.
+      // The immediate watcher calls this before created() runs, so the set can't be assumed to exist
+      if (!this.requestedTitles) this.requestedTitles = new Set()
+      if (this.titles[libraryItemId] || this.requestedTitles.has(libraryItemId)) return
+      this.requestedTitles.add(libraryItemId)
       const item = await this.$nativeHttp.get(`/api/items/${libraryItemId}?minified=1`).catch(() => null)
       const title = item?.media?.metadata?.title
       if (title) this.$set(this.titles, libraryItemId, title)

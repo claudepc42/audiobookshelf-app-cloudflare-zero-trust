@@ -1,18 +1,35 @@
 import { Browser } from '@capacitor/browser'
 import { AbsLogger } from '@/plugins/capacitor'
-import { CapacitorHttp } from '@capacitor/core'
+
+function configLabel(config) {
+  return config?.name || config?.address || 'unknown'
+}
 
 export const state = () => ({
   user: null,
   accessToken: null,
   serverConnectionConfig: null,
+  // True when user/serverConnectionConfig were populated from the boot-time
+  // local cache (plugins/init.client.js) rather than a real, confirmed login
+  // — lets layouts/default.vue tell "optimistic guess, still needs a live
+  // attemptConnection()" apart from "already actually connected this
+  // session." Cleared the moment a real login (attemptConnection or
+  // ServerConnectForm) commits a fresh setUser.
+  isHydratedFromCache: false,
+  // Books where the merge of the server's progress and this device's picked an earlier position than
+  // the one it discarded: { local, server, applied: 'local' | 'server' }. layouts/default.vue asks
+  // the user about them.
+  progressConflicts: [],
   settings: {
     mobileOrderBy: 'addedAt',
     mobileOrderDesc: true,
     mobileFilterBy: 'all',
     playbackRate: 1,
     collapseSeries: false,
-    collapseBookSeries: false
+    collapseBookSeries: false,
+    podcastEpisodesOrderBy: 'publishedAt',
+    podcastEpisodesOrderDesc: null,
+    podcastEpisodesFilterBy: 'incomplete'
   }
 })
 
@@ -45,7 +62,7 @@ export const getters = {
     return state.user.bookmarks.filter((bm) => bm.libraryItemId === libraryItemId)
   },
   getUserSetting: (state) => (key) => {
-    return state.settings?.[key] || null
+    return state.settings?.[key] ?? null
   },
   getUserCanUpdate: (state) => {
     return !!state.user?.permissions?.update
@@ -164,69 +181,87 @@ export const actions = {
     commit('libraries/setCurrentLibrary', null, { root: true })
     await AbsLogger.info({ tag: 'user', message: `Logged out from server ${state.serverConnectionConfig?.name || 'Not connected'}` })
   },
-  async refreshToken({ getters, commit, state }) {
-    // For CF-protected connections: probe for a stale CF session and refresh
-    // via WebView before hitting /auth/refresh — expired CF cookies would cause
-    // the token endpoint to return a CF login-page redirect instead of a token.
-    // On success this commits the updated config (with fresh cookies) to the
-    // store, so state.serverConnectionConfig?.customHeaders is current below.
-    await this.$nativeHttp.refreshCfSessionIfStale(state.serverConnectionConfig)
-
-    const refreshToken = await this.$db.getRefreshToken(getters.getServerConnectionConfigId)
-    if (!refreshToken) {
-      console.error('No refresh token found')
+  // Used by the axios 401 handler. The refresh itself (CF session check, single-flight lock, rotated-token
+  // handling, saving the new tokens, logging out when the server rejects the refresh token) lives in
+  // nativeHttp.refreshSession so every JS caller shares it. Returns the new access token, or null when
+  // this request couldn't be refreshed (the session is kept unless the server rejected the token).
+  async refreshToken({ state }) {
+    AbsLogger.info({ tag: 'user', message: `refreshToken: Attempting to refresh auth tokens for server ${configLabel(state.serverConnectionConfig)}` })
+    try {
+      const tokens = await this.$nativeHttp.refreshSession(state.serverConnectionConfig, 'axios request')
+      return tokens.accessToken
+    } catch (error) {
+      AbsLogger.error({ tag: 'user', message: `refreshToken: Refresh failed for server ${configLabel(state.serverConnectionConfig)} (error: ${error?.message || error})` })
       return null
     }
-
-    const serverAddress = getters.getServerAddress
-
-    const response = await CapacitorHttp.post({
-      url: `${serverAddress}/auth/refresh`,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-refresh-token': refreshToken,
-        ...state.serverConnectionConfig?.customHeaders
-      },
-      data: {}
-    })
-
-    if (response.status !== 200) {
-      console.error('[user] Token refresh request failed:', response.status)
-      return null
-    }
-
-    const userResponseData = response.data
-    if (!userResponseData.user?.accessToken) {
-      console.error('[user] No access token in refresh response')
-      return null
-    }
-
-    // Update the config with new tokens
-    const updatedConfig = {
-      ...state.serverConnectionConfig,
-      token: userResponseData.user.accessToken,
-      refreshToken: userResponseData.user.refreshToken
-    }
-
-    // Save updated config to secure storage, persists refresh token in secure storage
-    const savedConfig = await this.$db.setServerConnectionConfig(updatedConfig)
-
-    // Update the store
-    commit('setAccessToken', userResponseData.user.accessToken)
-
-    // Re-authenticate socket if necessary
-    if (this.$socket?.connected && !this.$socket.isAuthenticated) {
-      this.$socket.sendAuthenticate()
-    } else if (!this.$socket) {
-      console.warn('[user] Socket not available, cannot re-authenticate')
-    }
-
-    if (savedConfig) {
-      commit('setServerConnectionConfig', savedConfig)
-    }
-
-    return userResponseData.user.accessToken
   }
+}
+
+// Picks whichever of two mediaProgress records for the same item represents
+// more actual listening/reading progress. Deliberately NOT a lastUpdate
+// comparison: lastUpdate keeps advancing purely from local playback
+// autosaving every few seconds, even when that playback started from an
+// already-stale cached position — e.g. you listened further on another
+// device, closed the app, then opened this one and hit play immediately
+// from the stale cached spot before the live reconnect had a chance to
+// land. Within seconds this device's lastUpdate would out-race the other
+// device's and "newest lastUpdate wins" would pick the LESS advanced
+// record. Actual position can't be raced that way: it only grows when real
+// listening/reading time has actually elapsed, so it's what decides here.
+function pickFurtherProgress(a, b) {
+  if (!a) return b
+  if (!b) return a
+  if (a.isFinished && !b.isFinished) return a
+  if (b.isFinished && !a.isFinished) return b
+  const posA = Math.max(a.progress || 0, a.ebookProgress || 0)
+  const posB = Math.max(b.progress || 0, b.ebookProgress || 0)
+  if (posA !== posB) return posA > posB ? a : b
+  // True tie (e.g. both freshly reset to the same spot) — lastUpdate is a
+  // reasonable last resort only once position can't tell them apart.
+  return (a.lastUpdate || 0) >= (b.lastUpdate || 0) ? a : b
+}
+
+// Merges two mediaProgress arrays by id using the above. Used so a fresh
+// setUser (e.g. a live reconnect after an offline-cached session was shown,
+// or any repeat setUser from a token refresh/socket user_updated event) can
+// never silently regress progress that's actually further along than what
+// this particular response carries.
+function mergeMediaProgressLists(current, incoming) {
+  if (!current?.length) return incoming || []
+  if (!incoming?.length) return current
+  const byId = new Map()
+  for (const p of current) {
+    if (p?.id) byId.set(p.id, p)
+  }
+  for (const p of incoming) {
+    if (!p?.id) continue
+    byId.set(p.id, pickFurtherProgress(byId.get(p.id), p))
+  }
+  return Array.from(byId.values())
+}
+
+function progressPosition(p) {
+  return Math.max(p?.progress || 0, p?.ebookProgress || 0)
+}
+
+// Merges a live server snapshot into what is already in the store, once the session is confirmed
+// (not the first merge after a cold start). The server is authoritative, with one exception: a record
+// here that is NEWER than the server's is kept, so a step back that hasn't reached the server yet
+// (going back a chapter) isn't undone by the next snapshot. Records the server no longer has (reset
+// on another device) are dropped. Also returns the records that kept an earlier position than the
+// server's, so the caller can ask the user about them.
+function mergeLiveMediaProgress(current, incoming) {
+  const currentById = new Map((current || []).filter((p) => p?.id).map((p) => [p.id, p]))
+  const conflicts = []
+  const merged = (incoming || []).map((p) => {
+    const local = p?.id ? currentById.get(p.id) : null
+    if (local && (local.lastUpdate || 0) > (p.lastUpdate || 0)) {
+      if (progressPosition(local) < progressPosition(p)) conflicts.push({ local, server: p, applied: 'local' })
+      return local
+    }
+    return p
+  })
+  return { merged, conflicts }
 }
 
 export const mutations = {
@@ -236,10 +271,36 @@ export const mutations = {
     state.serverConnectionConfig = null
   },
   setUser(state, user) {
+    if (state.user?.mediaProgress?.length && user?.mediaProgress) {
+      const conflicts = []
+      if (state.isHydratedFromCache) {
+        // First live snapshot after a cold start: the list here is a stale cache, and an autosave that
+        // ran from a stale start can have a newer timestamp than the server's further-along record, so
+        // position decides. Where that discards a newer but earlier position, the user is asked.
+        const currentById = new Map(state.user.mediaProgress.filter((p) => p?.id).map((p) => [p.id, p]))
+        const merged = mergeMediaProgressLists(state.user.mediaProgress, user.mediaProgress)
+        merged.forEach((p) => {
+          const local = currentById.get(p.id)
+          if (local && p !== local && (local.lastUpdate || 0) > (p.lastUpdate || 0) && progressPosition(local) < progressPosition(p)) conflicts.push({ local, server: p, applied: 'server' })
+        })
+        user = { ...user, mediaProgress: merged }
+      } else {
+        const result = mergeLiveMediaProgress(state.user.mediaProgress, user.mediaProgress)
+        user = { ...user, mediaProgress: result.merged }
+        conflicts.push(...result.conflicts)
+      }
+      if (conflicts.length) state.progressConflicts = [...state.progressConflicts, ...conflicts]
+    }
     state.user = user
+  },
+  clearProgressConflicts(state) {
+    state.progressConflicts = []
   },
   setAccessToken(state, accessToken) {
     state.accessToken = accessToken
+  },
+  setIsHydratedFromCache(state, val) {
+    state.isHydratedFromCache = val
   },
   removeMediaProgress(state, id) {
     if (!state.user) return

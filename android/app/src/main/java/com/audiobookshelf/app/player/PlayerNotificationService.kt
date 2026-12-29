@@ -54,6 +54,11 @@ import com.google.android.exoplayer2.ui.PlayerNotificationManager
 import com.google.android.exoplayer2.upstream.*
 import java.util.*
 import kotlin.concurrent.schedule
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 
 const val SLEEP_TIMER_WAKE_UP_EXPIRATION = 120000L // 2m
@@ -115,6 +120,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   var currentPlaybackSession: PlaybackSession? = null
   private var initialPlaybackRate: Float? = null
+
+  private val metadataScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+  private var metadataArtJob: Job? = null
 
   private var isAndroidAuto = false
 
@@ -184,6 +192,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       val connectivityManager =
               getSystemService(ConnectivityManager::class.java) as ConnectivityManager
       connectivityManager.unregisterNetworkCallback(networkCallback)
+      connectivityManager.unregisterNetworkCallback(defaultNetworkCallback)
     } catch (error: Exception) {
       Log.e(tag, "Error unregistering network listening callback $error")
     }
@@ -198,6 +207,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     castPlayer?.release()
     mediaSession.release()
     mediaProgressSyncer.reset()
+    metadataScope.cancel()
 
     super.onDestroy()
   }
@@ -231,6 +241,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     val connectivityManager =
             getSystemService(ConnectivityManager::class.java) as ConnectivityManager
     connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
+    connectivityManager.registerDefaultNetworkCallback(defaultNetworkCallback)
 
     DbManager.initialize(ctx)
 
@@ -295,6 +306,12 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     transportControls = mediaController.transportControls
 
     mediaSessionConnector = MediaSessionConnector(mediaSession)
+    // Without this, the connector's default metadata provider rebuilds metadata from the
+    // player's own state on media item transitions/timeline changes, dropping the cover art
+    // bitmap that PlaybackSession.resolveCoverBitmapAsync resolves separately.
+    mediaSessionConnector.setMediaMetadataProvider { _ ->
+      currentPlaybackSession?.getMediaMetadataCompat(ctx) ?: MediaMetadataCompat.Builder().build()
+    }
     val queueNavigator: TimelineQueueNavigator =
             object : TimelineQueueNavigator(mediaSession) {
               override fun getSupportedQueueNavigatorActions(player: Player): Long {
@@ -383,6 +400,18 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
     mPlayer =
             ExoPlayer.Builder(this)
+                    // Tracks added with addMediaItems() (track 2 onward of a multi-track book) are built by
+                    // this factory, so they use the host-filtered data source too: same token and CF cookie
+                    // handling as track 1, and they count for the top-bar shield and LAN icon. DefaultDataSource
+                    // keeps local file/content playback working.
+                    .setMediaSourceFactory(
+                            com.google.android.exoplayer2.source.DefaultMediaSourceFactory(
+                                    DefaultDataSource.Factory(
+                                            this,
+                                            HostFilteredHttpDataSourceFactory({ DeviceManager.serverConnectionConfig }, { DeviceManager.token })
+                                    )
+                            )
+                    )
                     .setLoadControl(customLoadControl)
                     .setSeekBackIncrementMs(deviceSettings.jumpBackwardsTimeMs)
                     .setSeekForwardIncrementMs(deviceSettings.jumpForwardTimeMs)
@@ -430,8 +459,6 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
     isClosed = false
 
-    val metadata = playbackSession.getMediaMetadataCompat(ctx)
-    mediaSession.setMetadata(metadata)
     val mediaItems = playbackSession.getMediaItems(ctx)
     val playbackRateToUse = playbackRate ?: initialPlaybackRate ?: 1f
     initialPlaybackRate = playbackRate
@@ -458,6 +485,13 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     DeviceManager.setLastPlaybackSession(
             playbackSession
     ) // Save playback session to use when app is closed
+
+    metadataArtJob?.cancel()
+    metadataArtJob =
+            playbackSession.resolveCoverBitmapAsync(ctx, metadataScope) {
+              mediaSessionConnector.invalidateMediaSessionMetadata()
+            }
+    mediaSessionConnector.invalidateMediaSessionMetadata()
 
     AbsLogger.info("PlayerNotificationService", "preparePlayer: Started playback session for item ${currentPlaybackSession?.mediaItemId}. MediaPlayer ${currentPlaybackSession?.mediaPlayer}")
     // Notify client
@@ -502,27 +536,15 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
           extractorsFactory.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
         }
 
-        val authHeader = "Bearer ${DeviceManager.token}"
-        val customHeaders = DeviceManager.serverConnectionConfig?.customHeaders ?: emptyMap()
-        val serverHost = DeviceManager.serverConnectionConfig?.let { android.net.Uri.parse(it.address).host ?: "" } ?: ""
-        val dataSourceFactory = if (customHeaders.isNotEmpty() && serverHost.isNotEmpty()) {
-          HostFilteredHttpDataSourceFactory(serverHost, authHeader, customHeaders)
-        } else {
-          DefaultHttpDataSource.Factory().also { it.setDefaultRequestProperties(mapOf("Authorization" to authHeader)) }
-        }
+        // Headers and token are read per request (not captured now), and only sent to the server's own hosts
+        val dataSourceFactory = HostFilteredHttpDataSourceFactory({ DeviceManager.serverConnectionConfig }, { DeviceManager.token })
         mediaSource =
                 ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
                         .createMediaSource(mediaItems[0])
       } else {
         AbsLogger.info("PlayerNotificationService", "preparePlayer: HLS stream ${currentPlaybackSession?.mediaItemId}.")
-        val authHeader = "Bearer ${DeviceManager.token}"
-        val customHeaders = DeviceManager.serverConnectionConfig?.customHeaders ?: emptyMap()
-        val serverHost = DeviceManager.serverConnectionConfig?.let { android.net.Uri.parse(it.address).host ?: "" } ?: ""
-        val dataSourceFactory = if (customHeaders.isNotEmpty() && serverHost.isNotEmpty()) {
-          HostFilteredHttpDataSourceFactory(serverHost, authHeader, customHeaders)
-        } else {
-          DefaultHttpDataSource.Factory().also { it.setDefaultRequestProperties(mapOf("Authorization" to authHeader)) }
-        }
+        // Headers and token are read per request (not captured now), and only sent to the server's own hosts
+        val dataSourceFactory = HostFilteredHttpDataSourceFactory({ DeviceManager.serverConnectionConfig }, { DeviceManager.token })
         mediaSource = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItems[0])
       }
       mPlayer.setMediaSource(mediaSource)
@@ -616,18 +638,41 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   fun handlePlayerPlaybackError(errorMessage: String) {
     // On error and was attempting to direct play - fallback to transcode
     currentPlaybackSession?.let { playbackSession ->
+      // A stream started at home has the LAN address in its track URLs. When the LAN goes away
+      // (you left the house) the player errors out. The same session works against the primary
+      // address, so rebuild the URLs and carry on from the current position, instead of
+      // restarting as a transcode or stopping.
+      val config = DeviceManager.serverConnectionConfig
+      if (!playbackSession.isLocal && config != null && !config.localAddress.isNullOrEmpty() &&
+              playbackSession.serverAddress == config.localAddress && config.address != config.localAddress) {
+        AbsLogger.info("PlayerNotificationService", "handlePlayerPlaybackError: Stream on the LAN address failed — continuing on the primary address")
+        com.audiobookshelf.app.device.EndpointResolver.markUnhealthyAndFallback(config)
+        playbackSession.serverAddress = config.address
+        playbackSession.currentTime = getCurrentTimeSeconds()
+        Handler(Looper.getMainLooper()).post { preparePlayer(playbackSession, true, null) }
+        return
+      }
+
       if (playbackSession.isDirectPlay) {
         val playItemRequestPayload = getPlayItemRequestPayload(true)
         Log.d(tag, "Fallback to transcode $playItemRequestPayload.mediaPlayer")
 
         val libraryItemId = playbackSession.libraryItemId ?: "" // Must be true since direct play
         val episodeId = playbackSession.episodeId
+        // The server answers a new session with ITS saved position, which is stale when progress
+        // syncs have been failing (weak signal, LAN to primary switch). Resume from where the
+        // player actually was, otherwise playback jumps back to the last position that synced.
+        val resumeTime = getCurrentTimeSeconds()
         mediaProgressSyncer.stop(false) {
           apiHandler.playLibraryItem(libraryItemId, episodeId, playItemRequestPayload) {
             if (it == null) { // Play request failed
               clientEventEmitter?.onPlaybackFailed(errorMessage)
               closePlayback(true)
             } else {
+              if (resumeTime > 0) {
+                AbsLogger.info("PlayerNotificationService", "handlePlayerPlaybackError: Transcode fallback resumes at the player's position (${resumeTime}s), not the server's (${it.currentTime}s)")
+                it.currentTime = resumeTime
+              }
               Handler(Looper.getMainLooper()).post { preparePlayer(it, true, null) }
             }
           }
@@ -2071,6 +2116,33 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
             }
   }
 
+  // The route (LAN vs primary) has to be re-checked whenever the DEFAULT network changes: Wi-Fi to
+  // mobile data, one Wi-Fi network to another, or losing the network. networkCallback below only sees
+  // validated, unmetered networks, so it never fires for mobile data (which is metered) or for losing
+  // Wi-Fi. This one follows the default network whatever it is.
+  private var lastDefaultNetwork: Network? = null
+  private var lastDefaultWasCellular = false
+
+  private val defaultNetworkCallback =
+          object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+              val isCellular = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                      !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                      !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+              if (network != lastDefaultNetwork || isCellular != lastDefaultWasCellular) {
+                lastDefaultNetwork = network
+                lastDefaultWasCellular = isCellular
+                com.audiobookshelf.app.device.EndpointResolver.onNetworkChanged(DeviceManager.serverConnectionConfig, isCellular)
+              }
+            }
+
+            override fun onLost(network: Network) {
+              // The next default network reports through onCapabilitiesChanged; forget this one so a
+              // return to the same network is treated as a change
+              if (network == lastDefaultNetwork) lastDefaultNetwork = null
+            }
+          }
+
   private val networkCallback =
           object : ConnectivityManager.NetworkCallback() {
             // Network capabilities have changed for the network
@@ -2079,6 +2151,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
                     networkCapabilities: NetworkCapabilities
             ) {
               super.onCapabilitiesChanged(network, networkCapabilities)
+
 
               isUnmeteredNetwork =
                       networkCapabilities.hasCapability(

@@ -19,9 +19,11 @@ class MyViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(AbsDatabase())
         bridge?.registerPluginInstance(AbsAudioPlayer())
+        bridge?.registerPluginInstance(AbsCfZeroTrust())
         bridge?.registerPluginInstance(AbsDownloader())
         bridge?.registerPluginInstance(AbsFileSystem())
         bridge?.registerPluginInstance(AbsLogger())
+        bridge?.registerPluginInstance(AbsWidgetUpdater())
     }
     
 

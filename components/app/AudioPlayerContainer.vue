@@ -1,11 +1,12 @@
 <template>
   <div>
-    <app-audio-player ref="audioPlayer" :bookmarks="bookmarks" :sleep-timer-running="isSleepTimerRunning" :sleep-time-remaining="sleepTimeRemaining" :serverLibraryItemId="serverLibraryItemId" @selectPlaybackSpeed="showPlaybackSpeedModal = true" @updateTime="(t) => (currentTime = t)" @showSleepTimer="showSleepTimer" @showBookmarks="showBookmarks" @showSessionHistory="showSessionHistory" />
+    <app-audio-player ref="audioPlayer" :bookmarks="bookmarks" :sleep-timer-running="isSleepTimerRunning" :sleep-time-remaining="sleepTimeRemaining" :serverLibraryItemId="serverLibraryItemId" @selectPlaybackSpeed="showPlaybackSpeedModal = true" @updateTime="(t) => (currentTime = t)" @showSleepTimer="showSleepTimer" @showBookmarks="showBookmarks" @showSessionHistory="showSessionHistory" @playStarted="onPlayStarted" />
 
     <modals-playback-speed-modal v-model="showPlaybackSpeedModal" :playback-rate.sync="playbackSpeed" @update:playbackRate="updatePlaybackSpeed" @change="changePlaybackSpeed" />
     <modals-sleep-timer-modal v-model="showSleepTimerModal" :current-time="sleepTimeRemaining" :sleep-timer-running="isSleepTimerRunning" :current-end-of-chapter-time="currentEndOfChapterTime" :is-auto="isAutoSleepTimer" @change="selectSleepTimeout" @cancel="cancelSleepTimer" @increase="increaseSleepTimer" @decrease="decreaseSleepTimer" />
     <modals-bookmarks-modal v-model="showBookmarksModal" :bookmarks="bookmarks" :current-time="currentTime" :library-item-id="serverLibraryItemId" :playback-rate="playbackSpeed" @select="selectBookmark" />
-    <modals-session-history-modal v-model="showSessionHistoryModal" :media-id="currentMediaId" :playback-rate="playbackSpeed" @select="selectSession" />
+    <modals-server-position-modal v-model="showServerPositionModal" :server-time="serverPositionPrompt.serverTime" :start-time="serverPositionPrompt.startTime" :server-updated-at="serverPositionPrompt.serverUpdatedAt" @use-server="useServerPosition" @keep-mine="keepMyPosition" />
+    <modals-session-history-modal v-model="showSessionHistoryModal" :media-id="currentMediaId" @select="selectSession" />
   </div>
 </template>
 
@@ -17,6 +18,13 @@ import CellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
 export default {
   data() {
     return {
+      checkingServerProgressQuietly: false,
+      showServerPositionModal: false,
+      serverPositionPrompt: { serverTime: 0, startTime: 0, serverUpdatedAt: 0, mediaProgress: null },
+      // Session id whose server position was already compared this time the app was in front
+      serverPositionCheckedFor: null,
+      // The downloaded item Play was just tapped on, and how old its saved position was (see localLastUpdateFor)
+      progressAtPlayTap: null,
       isReady: false,
       settingsLoaded: false,
       audioPlayerReady: false,
@@ -78,15 +86,20 @@ export default {
     // silently in the background.
     onWidgetUrlOpen(url) {
       if (!url || !url.startsWith('audiobookshelf://widget-action')) return
+      this.$eventBus.lastUrlOpen = null // handled, so onReady must not replay it
       let type
       try {
         type = new URL(url).searchParams.get('type')
       } catch (e) {
         return
       }
-      if (type === 'bookmark') this.showBookmarks()
-      else if (type === 'sleep-timer') this.showSleepTimer()
-      else if (type === 'play-pause') this.$refs.audioPlayer?.playPauseClick()
+      // Both modals work on the playing session; with none loaded they would open empty
+      if (type === 'bookmark') {
+        if (this.currentPlaybackSession) this.showBookmarks()
+      } else if (type === 'sleep-timer') {
+        if (this.currentPlaybackSession) this.showSleepTimer()
+      }
+      if (type === 'play-pause') this.$refs.audioPlayer?.playPauseClick()
       else if (type === 'rewind') this.$refs.audioPlayer?.jumpBackwards()
       else if (type === 'fast-forward') this.$refs.audioPlayer?.jumpForward()
     },
@@ -104,9 +117,9 @@ export default {
     showSessionHistory() {
       this.showSessionHistoryModal = true
     },
-    // Seeks to the start of the session — the point being rolled back TO is
-    // where you knew you were still actually listening, not where playback
-    // happened to stop (which may be well past that if you fell asleep).
+    // Seeks to the position of the tapped history row. To roll back to where you knew you were still
+    // listening, tap the Play row that began that stretch, not the Pause that ended it (which may be
+    // well past that if you fell asleep).
     selectSession(session) {
       this.showSessionHistoryModal = false
       if (!session || isNaN(session.startPosition)) return
@@ -254,7 +267,7 @@ export default {
         console.log('Already streaming item', startTime)
         if (startTime !== undefined && startTime !== null) {
           // seek to start time
-          AbsAudioPlayer.seek({ value: Math.floor(startTime) })
+          AbsAudioPlayer.seek({ value: startTime })
         } else if (this.$refs.audioPlayer) {
           this.$refs.audioPlayer.play()
         }
@@ -273,6 +286,8 @@ export default {
       console.log('Called playLibraryItem', libraryItemId)
       const preparePayload = { libraryItemId, episodeId, playWhenReady: startWhenReady, playbackRate }
       if (startTime !== undefined && startTime !== null) preparePayload.startTime = startTime
+      const savedProgress = isLocal ? this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId) : null
+      this.progressAtPlayTap = isLocal ? { localLibraryItemId: libraryItemId, localEpisodeId: episodeId || null, lastUpdate: savedProgress?.lastUpdate || 0, tappedAt: Date.now() } : null
       AbsAudioPlayer.prepareLibraryItem(preparePayload)
         .then((data) => {
           if (data.error) {
@@ -316,6 +331,12 @@ export default {
       // The UI is reporting elsewhere we are ready
       this.isReady = true
       this.notifyOnReady()
+
+      // A widget button tapped while the app was closed launched it with this URL before this
+      // component existed; handle it now that the UI (and any restored session) is up
+      const pendingUrl = this.$eventBus.lastUrlOpen
+      this.$eventBus.lastUrlOpen = null
+      if (pendingUrl) setTimeout(() => this.onWidgetUrlOpen(pendingUrl), 500)
     },
     notifyOnReady() {
       // TODO: was used on iOS to open last played media. May be removed
@@ -346,24 +367,111 @@ export default {
       const episodeId = this.currentPlaybackSession?.episodeId
       if (!libraryItemId) return null
 
-      if (this.$refs.audioPlayer?.isCheckingServerProgress) {
+      // Downloaded book: nothing to wait for. The check still runs quietly in the background (it never seeks
+      // while playing) but never shows the spinner or blocks the play button.
+      const isLocalPlay = this.currentPlaybackSession?.playMethod === this.$constants.PlayMethod.LOCAL
+
+      if (this.$refs.audioPlayer?.isCheckingServerProgress || this.checkingServerProgressQuietly) {
         console.log('[AudioPlayerContainer] getServerMediaProgressForCurrentSession: already checking server progress')
         return null
       }
 
       const url = episodeId ? `/api/me/progress/${libraryItemId}/${episodeId}` : `/api/me/progress/${libraryItemId}`
 
-      this.$refs.audioPlayer?.setIsCheckingServerProgress(true)
+      if (isLocalPlay) this.checkingServerProgressQuietly = true
+      else this.$refs.audioPlayer?.setIsCheckingServerProgress(true)
       try {
-        const data = await this.$nativeHttp.get(url, { connectTimeout: 7000, readTimeout: 7000 })
+        // The native timeouts only cover the request itself. The Cloudflare session check and token refresh
+        // that run before it have no cap, so in a dead zone the play button could spin for a long time.
+        // Cap the whole thing so the player is never held up for more than 7 seconds.
+        let timer = null
+        const timeout = new Promise((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), 7000)
+        })
+        const data = await Promise.race([this.$nativeHttp.get(url, { connectTimeout: 7000, readTimeout: 7000 }), timeout]).finally(() => clearTimeout(timer))
+        if (data === 'timeout') {
+          console.warn('[AudioPlayerContainer] Server progress check timed out')
+          return null
+        }
         if (!data || data.libraryItemId !== libraryItemId) return null
         return data
       } catch (error) {
         console.error('[AudioPlayerContainer] Failed to get server media progress', error)
         return null
       } finally {
+        this.checkingServerProgressQuietly = false
         this.$refs.audioPlayer?.setIsCheckingServerProgress(false)
       }
+    },
+    /**
+     * A downloaded book can be played the moment the app opens, without waiting for the server. Once playback
+     * has started, quietly ask the server where this book is. If another device moved it by more than 10 seconds
+     * since this phone last updated, pause and let the user choose which position to keep.
+     * Runs once per session each time the app comes to the front.
+     */
+    async onPlayStarted(startPosition) {
+      const session = this.currentPlaybackSession
+      if (!session || session.playMethod !== this.$constants.PlayMethod.LOCAL) return
+      if (this.serverPositionCheckedFor === session.id) return
+      this.serverPositionCheckedFor = session.id
+
+      // Snapshot before playback autosaves bump the local last-update time
+      const localLastUpdate = this.localLastUpdateFor(session)
+
+      const serverProgress = await this.getServerMediaProgressForCurrentSession()
+      if (!serverProgress || this.currentPlaybackSession?.id !== session.id) return
+
+      // The position the screen reports can be old: when the audio kept playing in the background or in the
+      // car, the screen stopped updating and only catches up when the app comes to the front. That old value
+      // made the phone's own sync, sent seconds earlier, look like a change from another device. Ask the
+      // player itself where it is.
+      let phonePosition = startPosition
+      try {
+        const now = await AbsAudioPlayer.getCurrentTime()
+        if (now && typeof now.value === 'number' && now.value > 0) phonePosition = now.value
+      } catch (e) {}
+      if (this.currentPlaybackSession?.id !== session.id) return
+
+      // Only a server that is AHEAD of the phone is a conflict. A phone that is ahead has simply listened
+      // since the last sync (every 15 s, which is 18 s of a book at 1.2x), and its next sync updates the server.
+      const difference = (serverProgress.currentTime || 0) - phonePosition
+      if (difference <= 10) return
+      // A server that is simply behind (this phone has the newer listening) is not a conflict
+      if ((serverProgress.lastUpdate || 0) <= localLastUpdate) return
+
+      console.log('[AudioPlayerContainer] server position differs from start position', serverProgress.currentTime, 'vs', phonePosition)
+      // Both timestamps go to the in-app logs, so an unexpected prompt can be traced to what was stale
+      AbsLogger.info({
+        tag: 'serverposition',
+        message: `Position prompt shown: phone ${Math.round(phonePosition)}s (screen said ${Math.round(startPosition)}s), server ${Math.round(serverProgress.currentTime || 0)}s (phone is ${Math.round(phonePosition - (serverProgress.currentTime || 0))}s from the server). Server progress last updated ${new Date(serverProgress.lastUpdate).toISOString()}, this phone's saved progress last updated ${localLastUpdate ? new Date(localLastUpdate).toISOString() : 'never'} (item ${session.libraryItemId})`
+      })
+      this.$refs.audioPlayer?.pause()
+      this.serverPositionPrompt = { serverTime: serverProgress.currentTime || 0, startTime: phonePosition, serverUpdatedAt: serverProgress.lastUpdate || 0, mediaProgress: serverProgress }
+      this.showServerPositionModal = true
+    },
+    /**
+     * How old this phone's own position is in the downloaded item that just started. Right after a tap on Play
+     * that is the position the player opened with. The saved one can already be newer: a sync may have replaced it
+     * with the server's in the meantime, and comparing with that would hide that the player is at the old spot.
+     */
+    localLastUpdateFor(session) {
+      const tap = this.progressAtPlayTap
+      this.progressAtPlayTap = null
+      const isSameItem = !!tap && tap.localLibraryItemId === session.localLibraryItem?.id && tap.localEpisodeId === (session.localEpisodeId || null)
+      if (isSameItem && Date.now() - tap.tappedAt < 60000) return tap.lastUpdate
+      return this.getLocalMediaProgressForCurrentSession()?.lastUpdate || 0
+    },
+    async useServerPosition() {
+      this.showServerPositionModal = false
+      const { serverTime, mediaProgress } = this.serverPositionPrompt
+      const localProgress = this.getLocalMediaProgressForCurrentSession()
+      this.$refs.audioPlayer?.seek(serverTime)
+      this.$refs.audioPlayer?.play()
+      if (localProgress && mediaProgress) await this.syncServerMediaProgressWithLocalMediaProgress(localProgress.id, mediaProgress)
+    },
+    keepMyPosition() {
+      this.showServerPositionModal = false
+      this.$refs.audioPlayer?.play()
     },
     getLocalMediaProgressForCurrentSession() {
       if (!this.currentPlaybackSession) return null
@@ -392,9 +500,19 @@ export default {
       if (!localMediaProgress) return
       console.log('[AudioPlayerContainer] checkSyncServerProgressWithLocalProgress: checking server media progress for local media item open in player')
       const serverMediaProgress = await this.getServerMediaProgressForCurrentSession()
-      if (!serverMediaProgress?.lastUpdate || serverMediaProgress.lastUpdate <= localMediaProgress.lastUpdate) return
+      if (!serverMediaProgress) return
 
-      console.log('[AudioPlayerContainer] checkSyncServerProgressWithLocalProgress: server progress is more recent than local progress. Server current time:', serverMediaProgress.currentTime, 'vs local', localMediaProgress.currentTime, `(server lastUpdate=${serverMediaProgress.lastUpdate} > local lastUpdate=${localMediaProgress.lastUpdate})`)
+      // Position-based, not lastUpdate-based: lastUpdate alone can't tell
+      // "server genuinely has newer progress" apart from "this device has
+      // simply been actively playing from an already-stale resume point,"
+      // which keeps bumping local's lastUpdate every autosave tick without
+      // its position ever catching up to what the server actually knows.
+      // Only pull server's data in when it's actually further along (or
+      // finished) than what's playing locally — never on timestamp alone.
+      const serverIsFurther = (serverMediaProgress.isFinished && !localMediaProgress.isFinished) || (!localMediaProgress.isFinished && (serverMediaProgress.currentTime || 0) > (localMediaProgress.currentTime || 0))
+      if (!serverIsFurther) return
+
+      console.log('[AudioPlayerContainer] checkSyncServerProgressWithLocalProgress: server progress is further along than local progress. Server current time:', serverMediaProgress.currentTime, 'vs local', localMediaProgress.currentTime)
       if (!this.$refs.audioPlayer?.isPlaying && serverMediaProgress.currentTime !== localMediaProgress.currentTime) {
         // Use seek() so the native audio player's current session is updated
         this.$refs.audioPlayer.seek(serverMediaProgress.currentTime)
@@ -428,6 +546,7 @@ export default {
      * if local item is open then fetch the server media progress and update if more recent
      */
     async deviceFocused(hasFocus) {
+      if (hasFocus) this.serverPositionCheckedFor = null
       if (!this.currentPlaybackSession || !hasFocus) return
       // dont update timestamps if player is playing
       if (this.$refs.audioPlayer?.isPlaying) return

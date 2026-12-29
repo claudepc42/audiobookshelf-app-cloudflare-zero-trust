@@ -18,6 +18,8 @@ extension Object {
     
     func update(handler: () -> Void) throws {
         try self.realm?.write {
+            // Another thread can have deleted the object just before this write started, and changing it would crash
+            guard !self.isInvalidated else { return }
             handler()
         }
     }
@@ -39,6 +41,7 @@ protocol Deletable {
 extension Deletable where Self: Object {
     func delete() throws {
         try self.realm?.write {
+            guard !self.isInvalidated else { return }
             self.realm?.delete(self)
         }
     }

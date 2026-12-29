@@ -40,6 +40,16 @@
         <ui-text-input :value="themeOption" readonly append-icon="expand_more" style="max-width: 200px" />
       </div>
     </div>
+    <!-- Home-screen icon: Android only (the launcher entry is an activity-alias, see AbsLauncherIcon.kt) -->
+    <div v-if="isAndroid" class="py-3">
+      <p class="mb-2">{{ $strings.LabelAppIcon }}</p>
+      <div class="grid grid-cols-5 gap-1">
+        <button v-for="icon in launcherIconItems" :key="icon.value" type="button" class="flex flex-col items-center rounded-lg py-2 px-0.5 border-2 min-w-0" :class="launcherIcon === icon.value ? 'border-yellow-400 bg-bg-hover/50' : 'border-transparent'" :aria-pressed="launcherIcon === icon.value" @click.stop="setLauncherIcon(icon.value)">
+          <img :src="`/launcher-icons/${icon.value}.png`" :alt="icon.text" class="w-11 h-11 rounded-full" />
+          <span class="text-xs mt-1 text-center leading-tight" :class="launcherIcon === icon.value ? 'text-fg' : 'text-fg-muted'">{{ icon.text }}</span>
+        </button>
+      </div>
+    </div>
 
     <!-- Playback settings -->
     <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">{{ $strings.HeaderPlaybackSettings }}</p>
@@ -187,11 +197,20 @@
       <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">CF Zero Trust</p>
       <div class="flex items-center py-3">
         <div class="w-10 flex justify-center" @click="toggleCfztUpdateChecks">
-          <ui-toggle-switch v-model="cfztUpdateChecksEnabled" />
+          <ui-toggle-switch v-model="cfztUpdateChecksEnabled" class="pointer-events-none" />
         </div>
         <p class="pl-4">Check for app updates</p>
       </div>
+      <div class="py-3">
+        <ui-btn class="flex items-center gap-2" :padding-x="4" @click="openReleasesPage">
+          {{ $strings.ButtonGetUpdatesOnGithub }}
+          <span class="material-symbols" style="font-size: 1.1rem">open_in_new</span>
+        </ui-btn>
+      </div>
     </template>
+
+    <!-- In the NanoHive look the page runs behind the floating mini player: keep its end clear of it -->
+    <div v-if="nhThemeActive && isPlayerOpen" style="height: calc(120px + env(safe-area-inset-bottom))" />
 
     <div v-show="loading" class="w-full h-full absolute top-0 left-0 flex items-center justify-center z-10">
       <ui-loading-indicator />
@@ -206,6 +225,7 @@
 <script>
 import { Dialog } from '@capacitor/dialog'
 import jumpLabelMixin from '@/mixins/jumpLabel'
+import { AbsLauncherIcon, LAUNCHER_ICONS } from '@/plugins/capacitor/AbsLauncherIcon'
 
 export default {
   mixins: [jumpLabelMixin],
@@ -214,6 +234,7 @@ export default {
       loading: false,
       deviceData: null,
       cfztUpdateChecksEnabled: true,
+      launcherIcon: 'default',
       showMoreMenuDialog: false,
       showSleepTimerLengthModal: false,
       showAutoSleepTimerRewindLengthModal: false,
@@ -373,8 +394,17 @@ export default {
     isiOS() {
       return this.$platform === 'ios'
     },
+    isAndroid() {
+      return this.$platform === 'android'
+    },
+    launcherIconItems() {
+      return LAUNCHER_ICONS.map((icon) => ({ text: this.$strings[icon.label], value: icon.id }))
+    },
     nhThemeActive() {
       return this.$store.state.nhThemeActive
+    },
+    isPlayerOpen() {
+      return this.$store.getters['getIsPlayerOpen']
     },
     jumpForwardSecondsOptions() {
       return this.$store.state.globals.jumpForwardSecondsOptions || []
@@ -505,6 +535,19 @@ export default {
     showThemeOptions() {
       this.moreMenuSetting = 'theme'
       this.showMoreMenuDialog = true
+    },
+    async setLauncherIcon(id) {
+      if (id === this.launcherIcon) return
+      const previous = this.launcherIcon
+      this.launcherIcon = id
+      try {
+        await AbsLauncherIcon.setIcon({ id })
+        this.$toast.success(this.$strings.ToastAppIconChanged)
+      } catch (error) {
+        console.error('[settings] setLauncherIcon failed', error)
+        this.launcherIcon = previous
+        this.$toast.error(this.$strings.ToastAppIconFailed)
+      }
     },
     showJumpForwardOptions() {
       this.moreMenuSetting = 'jumpForward'
@@ -654,6 +697,10 @@ export default {
       this.cfztUpdateChecksEnabled = !this.cfztUpdateChecksEnabled
       localStorage.setItem('cfzt_update_checks_enabled', String(this.cfztUpdateChecksEnabled))
     },
+    async openReleasesPage() {
+      await this.$hapticsImpact()
+      window.open('https://github.com/claudepc42/audiobookshelf-app-cloudflare-zero-trust/releases', '_blank')
+    },
     async saveSettings() {
       await this.$hapticsImpact()
       const updatedDeviceData = await this.$db.updateDeviceSettings({ ...this.settings })
@@ -701,6 +748,9 @@ export default {
     async init() {
       this.loading = true
       this.theme = (await this.$localStore.getTheme()) || 'dark'
+      if (this.isAndroid) {
+        this.launcherIcon = (await AbsLauncherIcon.getIcon().catch(() => null))?.id || 'default'
+      }
       this.deviceData = await this.$db.getDeviceData()
       this.$store.commit('setDeviceData', this.deviceData)
       this.setDeviceSettings()

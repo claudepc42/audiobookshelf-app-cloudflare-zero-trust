@@ -37,6 +37,10 @@ import org.json.JSONObject
 class CastPlayer(var castContext: CastContext) : BasePlayer() {
   val tag = "CastPlayer"
 
+  // Called when the Chromecast reports that it could not load the media (for example because it could
+  // not reach the server address), so the user is told instead of just seeing nothing play.
+  var onLoadFailed: (() -> Unit)? = null
+
   private val RENDERER_COUNT = 3
   private val RENDERER_INDEX_VIDEO = 0
   private val RENDERER_INDEX_AUDIO = 1
@@ -150,6 +154,7 @@ class CastPlayer(var castContext: CastContext) : BasePlayer() {
 
     remoteMediaClient?.load(loadRequestData)?.setResultCallback {
       Log.d(tag, "Loaded cast player result ${it.status} | ${it.mediaError} | ${it.customData}")
+      if (!it.status.isSuccess) onLoadFailed?.invoke()
     }
 
     Log.d(tag, "Loaded cast player request data $loadRequestData")
@@ -815,12 +820,21 @@ class CastPlayer(var castContext: CastContext) : BasePlayer() {
    return AudioAttributes.DEFAULT
   }
 
+  /**
+   * The volume of the media stream, which is what the sleep timer fades - not the volume of the
+   * receiver. The device volume stays where the user put it, and on a cast group the balance
+   * between its members is left alone, because the receiver applies this to the group's output.
+   */
   override fun setVolume(audioVolume: Float) {
-
+    try {
+      remoteMediaClient?.setStreamVolume(audioVolume.toDouble().coerceIn(0.0, 1.0))
+    } catch (e: Exception) {
+      Log.e(tag, "Failed to set the cast stream volume", e)
+    }
   }
 
   override fun getVolume(): Float {
-    return 0F
+    return remoteMediaClient?.mediaStatus?.streamVolume?.toFloat() ?: 1F
   }
 
   override fun clearVideoSurface() {

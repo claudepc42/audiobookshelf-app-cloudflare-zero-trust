@@ -26,6 +26,8 @@ import { CapacitorHttp } from '@capacitor/core'
 import { AbsLogger } from '@/plugins/capacitor'
 import { AbsCfZeroTrust } from '@/plugins/capacitor/AbsCfZeroTrust'
 import { NH_BASE_THEMES, NH_GLASS_EFFECT_CONTROLS } from '@/store/index'
+import { Dialog } from '@capacitor/dialog'
+import { loadNhFont } from '@/utils/nhFont'
 
 export default {
   data() {
@@ -35,6 +37,9 @@ export default {
       showNhDevPanel: false,
       disconnectTime: 0,
       socketDisconnectedTime: 0,
+      syncLocalSessionsTimeout: null,
+      // Set when returning to the app: progress made on another device meanwhile may never have arrived
+      progressMayBeStale: false,
       timeLostFocus: 0,
       currentLang: null,
       cfSessionListener: null,
@@ -79,16 +84,40 @@ export default {
       handler(val) {
         if (val) {
           document.documentElement.dataset.theme = 'nanohive'
-          this._loadNhFont()
+          loadNhFont()
           this.fetchNhServerConfig()
         }
       }
     },
+    // Which server and user the NanoHive state belongs to. A server switch or logout drops everything
+    // cached from the old one (locks, ratings, series covers, avatars), signing in as a different user
+    // loads that user's own settings, and a fresh login fetches the server's NanoHive config, which
+    // used to be fetched once at app start, usually before there was a server to ask.
+    progressConflicts(list) {
+      if (list.length) this.askAboutProgressConflicts()
+    },
+    // Back to Auto while the backend is unknown: find out now rather than at the next app start
+    '$store.state.nhSettings.nhServerMode'(mode) {
+      if (mode === 'auto' && this.$store.state.nhBackend === null && this.nhThemeActive) this.fetchNhServerConfig()
+    },
+    // The server may have gained a NanoHive backend since the last check, so look again from time to time
+    // while it is marked absent
+    $route() {
+      if (this.$store.state.nhBackend === 'absent' && this.nhThemeActive && Date.now() - (this._nhBackendCheckedAt || 0) > 60000) this.fetchNhServerConfig()
+    },
+    nhServerKey(val, old) {
+      const [oldServer, oldUser] = (old || '|').split('|')
+      const [server, user] = (val || '|').split('|')
+      if ((oldServer && oldServer !== server) || (oldUser && !user)) this.$store.commit('resetNhCaches')
+      // A different user signed in (including after a logout, when oldUser is empty), or signed out
+      if ((user && oldUser !== user) || (oldUser && !user)) this.$store.dispatch('loadNhSettings')
+      if (server && user && this.nhThemeActive) this.fetchNhServerConfig()
+    },
     'nhStoreHomeCoverUrl'(val) {
       if (!val) return
-      try {
-        localStorage.setItem('nh-home-bg-url', val)
-      } catch (e) {}
+      // The value is only needed at the next cold start, so don't write it on every slide change
+      clearTimeout(this._nhHomeBgTimer)
+      this._nhHomeBgTimer = setTimeout(() => this.flushNhHomeBg(), 5000)
     },
     networkConnected: {
       handler(newVal, oldVal) {
@@ -106,9 +135,7 @@ export default {
             var timeSinceDisconnect = Date.now() - this.disconnectTime
             if (timeSinceDisconnect > 5000) {
               console.log('[default] Time since disconnect was', timeSinceDisconnect, 'sync with server')
-              setTimeout(() => {
-                this.syncLocalSessions(false)
-              }, 4000)
+              this.scheduleSyncLocalSessions()
             }
           }
         } else {
@@ -132,6 +159,11 @@ export default {
             this.$eventBus.$emit('socket-reconnected')
           } else {
             console.log('[default] socket reconnected after ' + timeSinceDisconnect + 'ms')
+          }
+
+          if (timeSinceDisconnect > 30000 || this.progressMayBeStale) {
+            // Downloaded items play from local media progress so it needs to be updated even if they are not open in the player
+            this.scheduleSyncLocalSessions()
           }
         } else {
           console.log('[default] socket disconnected')
@@ -172,6 +204,12 @@ export default {
     },
     currentPlaybackSession() {
       return this.$store.state.currentPlaybackSession
+    },
+    progressConflicts() {
+      return this.$store.state.user.progressConflicts
+    },
+    nhServerKey() {
+      return `${this.$store.state.user.serverConnectionConfig?.id || ''}|${this.$store.state.user.user?.id || ''}`
     },
     nhStoreHomeCoverUrl() {
       return this.$store.state.nhHomeCoverUrl
@@ -221,15 +259,36 @@ export default {
     }
   },
   methods: {
-    // Mirrors SideDrawer.vue's private _loadNhFont() exactly — needed here too
-    // since the nhThemeActive watcher above now also triggers the "on" path.
-    _loadNhFont() {
-      if (document.getElementById('nh-spectral-font')) return
-      const link = document.createElement('link')
-      link.id = 'nh-spectral-font'
-      link.rel = 'stylesheet'
-      link.href = 'https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap'
-      document.head.appendChild(link)
+    // This device and the server disagree about where you are, and the merge picked the EARLIER of the
+    // two positions (a step back that hasn't reached the server, or a stale start). Say so and let the
+    // user decide: the choice already applied stays unless they pick the other one.
+    async askAboutProgressConflicts() {
+      const conflicts = this.$store.state.user.progressConflicts
+      this.$store.commit('user/clearProgressConflicts')
+      const groups = [
+        [conflicts.filter((c) => c.applied === 'local'), 'MessageProgressKeptEarlier', 'ButtonProgressKeepDevice', 'ButtonProgressUseServer'],
+        [conflicts.filter((c) => c.applied === 'server'), 'MessageProgressUsedServerLater', 'ButtonProgressKeepServer', 'ButtonProgressUseDevice']
+      ]
+      for (const [group, messageKey, keepLabel, switchLabel] of groups) {
+        if (!group.length) continue
+        const { value: keepCurrent } = await Dialog.confirm({
+          title: this.$strings.HeaderConfirm,
+          message: this.$getString(messageKey, [group.length]),
+          okButtonTitle: this.$strings[keepLabel],
+          cancelButtonTitle: this.$strings[switchLabel]
+        })
+        if (keepCurrent) continue
+        // The user chose the other position: put that record in place
+        group.forEach((c) => this.$store.commit('user/updateUserMediaProgress', c.applied === 'local' ? c.server : c.local))
+      }
+    },
+    flushNhHomeBg() {
+      clearTimeout(this._nhHomeBgTimer)
+      const url = this.nhStoreHomeCoverUrl
+      if (!url) return
+      try {
+        localStorage.setItem('nh-home-bg-url', url)
+      } catch (e) {}
     },
     // NH source: uiServerSettings load (enhancements.js:83) + NH_LOCKS
     // (enhancements.js:133-137) — admin-set feature kill-switches, applied live.
@@ -239,20 +298,44 @@ export default {
     // "blank slate" moment to apply them into the way NH's own per-page-load
     // injection has. Only the kill-switches, which must win regardless of a
     // user's own saved choice, are wired up on this side.
-    fetchNhServerConfig() {
-      if (this._fetchingNhServerConfig) return
+    fetchNhServerConfig(attempt = 0) {
+      const epoch = this.$store.state.nhCacheEpoch
+      // A request left over from before a server switch doesn't block the new server's
+      if (this._fetchingNhServerConfig && this._nhServerConfigEpoch === epoch) return
+      // Nothing to ask until there's a server; the nhServerKey watcher calls this again after login
+      if (!this.$store.state.user.serverConnectionConfig?.address) return
       this._fetchingNhServerConfig = true
+      this._nhServerConfigEpoch = epoch
+      this._nhBackendCheckedAt = Date.now()
       this.$nativeHttp
         .get('/_nh/server-config.json')
         .then((cfg) => {
+          if (this.$store.state.nhCacheEpoch !== epoch) return
           this.$store.commit('setNhServerConfig', cfg)
+          this.setNhBackend('present')
         })
-        .catch(() => {
+        .catch((err) => {
+          if (this.$store.state.nhCacheEpoch !== epoch) return
           this.$store.commit('setNhServerConfig', {})
+          // 404 means the server has no NanoHive backend. Any other failure (no signal, Cloudflare not
+          // ready, a server error) says nothing about that, so the answer stays unknown.
+          if (err?.status === 404) this.setNhBackend('absent', 'server-config.json answered 404')
+          // A server with no NanoHive backend says 404 and that's final; anything else (no signal,
+          // Cloudflare not ready yet) gets another try instead of sticking until the app restarts
+          if (err?.status !== 404 && attempt < 3) {
+            setTimeout(() => this.fetchNhServerConfig(attempt + 1), [15000, 45000, 120000][attempt])
+          }
         })
         .then(() => {
-          this._fetchingNhServerConfig = false
+          if (this._nhServerConfigEpoch === epoch) this._fetchingNhServerConfig = false
         })
+    },
+    // Records whether the server has a NanoHive backend. A change is written to the in-app logs, so a
+    // wrong "absent" (a proxy or Cloudflare rule can also answer 404) can be seen there.
+    setNhBackend(value, why = '') {
+      if (this.$store.state.nhBackend === value) return
+      this.$store.commit('setNhBackend', value)
+      AbsLogger.info({ tag: 'nanohive', message: `NanoHive server backend ${value}${why ? ` (${why})` : ''}` })
     },
     async checkForUpdates() {
       if (this.$platform !== 'android') return
@@ -362,25 +445,10 @@ export default {
       // Cold-start authorize has no CF session awareness of its own — refresh a stale
       // CF session before authorizing, instead of authorizing against a CF login page
       // returned as HTML and failing with no explanation or auto-reauth.
-      if ((this.$platform === 'android' || this.$platform === 'ios') && serverConfig.isSsoAuth) {
-        try {
-          const probeResult = await AbsCfZeroTrust.probeCfChallenge({
-            serverAddress: serverConfig.address,
-            cookies: serverConfig.customHeaders?.Cookie || ''
-          })
-          if (probeResult?.isCfProtected && !probeResult?.cookiesValid) {
-            AbsLogger.info({ tag: 'default', message: `attemptConnection: CF session stale, opening WebView to refresh (${serverConfig.name})` })
-            const result = await AbsCfZeroTrust.openCfWebView({ serverAddress: serverConfig.address }).catch(() => null)
-            if (result?.cookieHeader) {
-              serverConfig = { ...serverConfig, customHeaders: { Cookie: result.cookieHeader }, isSsoAuth: true }
-              const savedConfig = await this.$db.setServerConnectionConfig(serverConfig)
-              if (savedConfig) serverConfig = savedConfig
-            }
-          }
-        } catch (e) {
-          // probe or webview failed/cancelled — proceed and let the authorize call fail normally if session is actually stale
-        }
-      }
+      // (no-ops for non-CF connections; a failed or cancelled refresh just proceeds and lets the
+      // authorize call fail normally if the session is actually stale)
+      const cfRefreshedConfig = await this.$nativeHttp.refreshCfSessionIfStale(serverConfig)
+      if (cfRefreshedConfig) serverConfig = cfRefreshedConfig
 
       const nativeHttpOptions = {
         headers: {
@@ -389,13 +457,18 @@ export default {
         connectTimeout: 6000,
         serverConnectionConfig: serverConfig
       }
+      let authFailed = false
       const authRes = await this.$nativeHttp.post(`${serverConfig.address}/api/authorize`, null, nativeHttpOptions).catch((error) => {
-        AbsLogger.error({ tag: 'default', message: `attemptConnection: Server auth failed (${serverConfig.name})` })
+        authFailed = true
+        AbsLogger.error({ tag: 'default', message: `attemptConnection: Server auth failed (${serverConfig.name}): ${error?.message || error}` })
         return false
       })
 
       if (!authRes || typeof authRes !== 'object' || !authRes.user) {
-        AbsLogger.error({ tag: 'default', message: `attemptConnection: Authorize response missing expected data, likely a stale CF session (${serverConfig.name})` })
+        if (!authFailed) {
+          // The request itself succeeded but the body wasn't an authorize response
+          AbsLogger.error({ tag: 'default', message: `attemptConnection: Authorize response missing expected data, likely a stale CF session (${serverConfig.name})` })
+        }
         this.attemptingConnection = false
         return
       }
@@ -406,8 +479,20 @@ export default {
 
       if (this.$isValidVersion(serverSettings.version, '2.26.0')) {
         // Check if the server is using the new JWT auth and is still using an old token in the server config
-        // If so, redirect to /connect and request to re-login
-        if (serverConfig.token === user.token || user.isOldToken) {
+        // If so, redirect to /connect and request to re-login.
+        // /api/authorize never returns accessToken/refreshToken (only /login does), so
+        // isOldToken alone can't be trusted here the way ServerConnectForm.vue trusts it
+        // right after a fresh /login response -- a device that already migrated to the
+        // new token system has no way to prove that from this response. Whether a refresh
+        // token is on file is: a device that's never completed the new-auth login has
+        // none and genuinely needs the real re-login below; one that has already migrated
+        // keeps working normally even if this response's isOldToken looks stale/wrong.
+        const looksOld = serverConfig.token === user.token || user.isOldToken
+        const hasRefreshToken = looksOld ? !!(await this.$db.getRefreshToken(serverConfig.id)) : true
+        if (looksOld) {
+          AbsLogger.info({ tag: 'default', message: `attemptConnection: authorize response looks like an old token (tokenMatches=${serverConfig.token === user.token}, isOldToken=${!!user.isOldToken}), hasRefreshToken=${hasRefreshToken} (${serverConfig.name})` })
+        }
+        if (!hasRefreshToken && looksOld) {
           this.attemptingConnection = false
           AbsLogger.info({ tag: 'default', message: `attemptConnection: Server is using new JWT auth but config is still using an old token (server version: ${serverSettings.version}) (${serverConfig.name})` })
           // Clear last server config
@@ -428,11 +513,21 @@ export default {
         this.$store.commit('libraries/setCurrentLibrary', userDefaultLibraryId)
       }
       serverConfig.version = serverSettings.version
+      // The authorize call can have renewed the CF session (nativeHttp opens the login and saves the new
+      // cookie into the store). serverConfig was read before that, so saving it as it is would put the
+      // old cookie back.
+      const renewedConfig = this.$store.state.user.serverConnectionConfig
+      if (renewedConfig?.id === serverConfig.id) {
+        serverConfig.customHeaders = renewedConfig.customHeaders
+        serverConfig.isSsoAuth = renewedConfig.isSsoAuth || serverConfig.isSsoAuth
+      }
       const serverConnectionConfig = await this.$db.setServerConnectionConfig(serverConfig)
 
       this.$store.commit('user/setUser', user)
       this.$store.commit('user/setAccessToken', serverConnectionConfig.token)
       this.$store.commit('user/setServerConnectionConfig', serverConnectionConfig)
+      this.$store.commit('user/setIsHydratedFromCache', false)
+      this.$localStore.setCachedUser(serverConnectionConfig.id, this.$store.state.user.user)
 
       this.$socket.connect(serverConnectionConfig.address, serverConnectionConfig.token)
 
@@ -459,6 +554,17 @@ export default {
       this.$eventBus.$emit('library-changed')
       this.inittingLibraries = false
     },
+    /**
+     * Network and socket usually reconnect together, so wait and only sync once.
+     * The delay also keeps this from refreshing an expired token at the same time as requests made on reconnect.
+     */
+    scheduleSyncLocalSessions() {
+      clearTimeout(this.syncLocalSessionsTimeout)
+      this.syncLocalSessionsTimeout = setTimeout(() => {
+        this.progressMayBeStale = false
+        this.syncLocalSessions(false)
+      }, 4000)
+    },
     async syncLocalSessions(isFirstSync) {
       if (!this.user) {
         console.log('[default] No need to sync local sessions - not connected to server')
@@ -468,9 +574,9 @@ export default {
       AbsLogger.info({ tag: 'default', message: 'Calling syncLocalSessions' })
       const response = await this.$db.syncLocalSessionsWithServer(isFirstSync)
       if (response?.error) {
-        console.error('[default] Failed to sync local sessions', response.error)
+        await AbsLogger.error({ tag: 'default', message: `syncLocalSessions: Failed to sync local sessions: ${response.error}` })
       } else {
-        console.log('[default] Successfully synced local sessions')
+        await AbsLogger.info({ tag: 'default', message: 'syncLocalSessions: Successfully synced local sessions' })
         // Reload local media progresses
         await this.$store.dispatch('globals/loadLocalMediaProgress')
       }
@@ -478,16 +584,20 @@ export default {
     userUpdated(user) {
       if (this.user?.id == user.id) {
         this.$store.commit('user/setUser', user)
+        const serverId = this.$store.state.user.serverConnectionConfig?.id
+        if (serverId) this.$localStore.setCachedUser(serverId, this.$store.state.user.user)
       }
     },
     async userMediaProgressUpdated(payload) {
       const prog = payload.data // MediaProgress
       await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: Received updated media progress for current user from socket event. Media item id ${payload.id}` })
+      const mediaProgressId = payload.id
+      const itemLabel = `${prog.libraryItemId}${prog.episodeId ? ` episodeId: ${prog.episodeId}` : ''}`
 
       // Check if this media item is currently open in the player, paused, and this progress update is coming from a different session
       const isMediaOpenInPlayer = this.$store.getters['getIsMediaStreaming'](prog.libraryItemId, prog.episodeId)
       if (isMediaOpenInPlayer && this.$store.getters['getCurrentPlaybackSessionId'] !== payload.sessionId && !this.$store.state.playerIsPlaying) {
-        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: Item is currently open in player, paused and this progress update is coming from a different session. Updating playback time to ${payload.data.currentTime}` })
+        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: Updating paused player playback time to ${payload.data.currentTime} (${itemLabel}, mediaProgressId: ${mediaProgressId})` })
         this.$eventBus.$emit('playback-time-update', payload.data.currentTime)
       }
 
@@ -498,17 +608,17 @@ export default {
       // Progress update is more recent then local progress
       if (localProg && localProg.lastUpdate < prog.lastUpdate) {
         if (localProg.currentTime == prog.currentTime && localProg.isFinished == prog.isFinished) {
-          await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: server lastUpdate is more recent but progress is up-to-date (libraryItemId: ${prog.libraryItemId}${prog.episodeId ? ` episodeId: ${prog.episodeId}` : ''})` })
+          await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: server lastUpdate is more recent but progress is up-to-date (${itemLabel}, mediaProgressId: ${mediaProgressId}, server lastUpdate=${prog.lastUpdate} > local lastUpdate=${localProg.lastUpdate})` })
           return
         }
 
         // Server progress is more up-to-date
-        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: syncing progress from server with local item for "${prog.libraryItemId}" ${prog.episodeId ? `episode ${prog.episodeId}` : ''} | server lastUpdate=${prog.lastUpdate} > local lastUpdate=${localProg.lastUpdate}` })
-        const payload = {
+        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: Syncing server progress to local (${itemLabel}, mediaProgressId: ${mediaProgressId}, server lastUpdate=${prog.lastUpdate} > local lastUpdate=${localProg.lastUpdate})` })
+        const syncPayload = {
           localMediaProgressId: localProg.id,
           mediaProgress: prog
         }
-        newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(payload)
+        newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(syncPayload)
       } else if (!localProg) {
         // Check if local library item exists
         //   local media progress may not exist yet if it hasn't been played
@@ -520,20 +630,20 @@ export default {
             const localEpisode = lliEpisodes.find((ep) => ep.serverEpisodeId === prog.episodeId)
             if (localEpisode) {
               // Add new local media progress
-              const payload = {
+              const syncPayload = {
                 localLibraryItemId: localLibraryItem.id,
                 localEpisodeId: localEpisode.id,
                 mediaProgress: prog
               }
-              newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(payload)
+              newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(syncPayload)
             }
           } else {
             // Add new local media progress
-            const payload = {
+            const syncPayload = {
               localLibraryItemId: localLibraryItem.id,
               mediaProgress: prog
             }
-            newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(payload)
+            newLocalMediaProgress = await this.$db.syncServerMediaProgressWithLocalMediaProgress(syncPayload)
           }
         } else {
           console.log(`[default] userMediaProgressUpdate no local media progress or lli found for this server item ${prog.id}`)
@@ -541,7 +651,7 @@ export default {
       }
 
       if (newLocalMediaProgress?.id) {
-        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: local media progress updated for ${newLocalMediaProgress.id}` })
+        await AbsLogger.info({ tag: 'default', message: `userMediaProgressUpdate: Local media progress updated (${itemLabel}, localId: ${newLocalMediaProgress.id})` })
         this.$store.commit('globals/updateLocalMediaProgress', newLocalMediaProgress)
       }
     },
@@ -558,6 +668,11 @@ export default {
           if (this.$platform === 'android' || this.$platform === 'ios') {
             this.$db.resolveEndpoint().catch(() => {})
           }
+          // Android can freeze the app in the background. A socket that died back then is only noticed now, so it
+          // looks like a short drop and the 30 second check in the socketConnected watcher misses it. Sync now if
+          // the socket looks alive, otherwise the watcher does it once the socket has reconnected.
+          this.progressMayBeStale = true
+          if (this.socketConnected) this.scheduleSyncLocalSessions()
         }
         if (document.visibilityState === 'visible') {
           this.$eventBus.$emit('device-focus-update', true)
@@ -572,18 +687,15 @@ export default {
       if (this.cfRefreshInProgress || (this.$platform !== 'android' && this.$platform !== 'ios')) return
       const serverConfig = this.$store.state.user.serverConnectionConfig
       if (!serverConfig?.address) return
+      this.$store.commit('setCfSessionExpired', true)
       this.cfRefreshInProgress = true
       try {
-        const result = await AbsCfZeroTrust.openCfWebView({ serverAddress: serverConfig.address })
-        if (result?.cookieHeader) {
-          const updatedConfig = { ...serverConfig, customHeaders: { Cookie: result.cookieHeader }, isSsoAuth: true }
-          const savedConfig = await this.$db.setServerConnectionConfig(updatedConfig)
-          this.$store.commit('user/setServerConnectionConfig', savedConfig || updatedConfig)
-          this.$toast.success('Cloudflare session refreshed — please try again')
-        }
-      } catch (e) {
-        if (e?.message !== 'cancelled') {
-          this.$toast.error('Cloudflare session expired — open the menu to refresh')
+        // Native code already checked the session before notifying, so skip the probe
+        const { status } = await this.$nativeHttp.ensureCfSession(serverConfig, { assumeStale: true })
+        if (status === 'refreshed') {
+          this.$toast.success(this.$strings.ToastCloudflareSessionRefreshedTryAgain)
+        } else if (status === 'failed') {
+          this.$toast.error(this.$strings.ToastCloudflareSessionExpired)
         }
       } finally {
         this.cfRefreshInProgress = false
@@ -594,11 +706,21 @@ export default {
       this.currentLang = code
       document.documentElement.lang = code
     },
+    // The background picture comes from the saved copy of the cover when there is one (no request), and from
+    // the live URL only when it could not be saved. A CSS background cannot report a failed load or retry, so
+    // it must never be pointed at a live URL directly if a saved copy can stand in.
     setNhBg(url) {
       if (!url) return
-      if (this.nhBgLayers[this.nhBgActiveIdx]?.url === url) return
+      if (this.nhBgSourceUrl === url) return
+      this.nhBgSourceUrl = url
+      if (this.nhBgStop) this.nhBgStop()
+      this.nhBgStop = this.$coverCache.use(url, (src) => this.applyNhBg(src), 'full')
+    },
+    applyNhBg(src) {
+      if (!src) return
+      if (this.nhBgLayers[this.nhBgActiveIdx]?.url === src) return
       const nextIdx = this.nhBgActiveIdx === 0 ? 1 : 0
-      this.$set(this.nhBgLayers, nextIdx, { url })
+      this.$set(this.nhBgLayers, nextIdx, { url: src })
       this.nhBgActiveIdx = nextIdx
     },
     // True if the cinematic background is either not attempting to show anything
@@ -696,11 +818,16 @@ export default {
       document.documentElement.classList.toggle('nh-stock-series', settings.customSeriesCards === false)
     },
     // NH source: enhancements.js hexToRgba() (lines 89-95)
+    // A channel of 00 is a real value: the old `parseInt(...) || default` read it as missing, which
+    // turned orange (#ff9800) into salmon and cyan (#00bcd4) into pale pink. The whole value is
+    // checked once instead, and only a malformed one falls back to the default gold.
+    hexChannels(hex) {
+      const valid = typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex)
+      const value = valid ? hex : '#e0c27a'
+      return [parseInt(value.slice(1, 3), 16), parseInt(value.slice(3, 5), 16), parseInt(value.slice(5, 7), 16)]
+    },
     hexToRgba(hex, alpha) {
-      if (!hex || typeof hex !== 'string') hex = '#e0c27a'
-      const r = parseInt(hex.slice(1, 3), 16) || 224
-      const g = parseInt(hex.slice(3, 5), 16) || 194
-      const b = parseInt(hex.slice(5, 7), 16) || 122
+      const [r, g, b] = this.hexChannels(hex)
       return `rgba(${r}, ${g}, ${b}, ${alpha})`
     },
     // Raw "r, g, b" triplet (no NH source equivalent by this name — NH only ever
@@ -708,11 +835,7 @@ export default {
     // amber-tinted borders/backgrounds at other alphas, so this lets those respect
     // the user's accentColor setting the same way --nh-bg-rgb does for the theme).
     hexToRgbTriplet(hex) {
-      if (!hex || typeof hex !== 'string') hex = '#e0c27a'
-      const r = parseInt(hex.slice(1, 3), 16) || 224
-      const g = parseInt(hex.slice(3, 5), 16) || 194
-      const b = parseInt(hex.slice(5, 7), 16) || 122
-      return `${r}, ${g}, ${b}`
+      return this.hexChannels(hex).join(', ')
     }
   },
   async mounted() {
@@ -750,10 +873,15 @@ export default {
 
       await this.$store.dispatch('setupNetworkListener')
 
-      if (this.$store.state.user.serverConnectionConfig) {
+      if (this.$store.state.user.serverConnectionConfig && !this.$store.state.user.isHydratedFromCache) {
         AbsLogger.info({ tag: 'default', message: `mounted: Server connected, init libraries (${this.$store.getters['user/getServerConfigName']})` })
         await this.initLibraries()
       } else {
+        // Either genuinely never connected, or plugins/init.client.js hydrated
+        // user/serverConnectionConfig from local cache for an instant first
+        // paint — either way this still needs a real, live authorize call to
+        // confirm/refresh the session (attemptConnection no-ops immediately
+        // if there's no network, leaving the cached state in place).
         AbsLogger.info({ tag: 'default', message: `mounted: Server not connected, attempt connection` })
         await this.attemptConnection()
       }
@@ -772,6 +900,7 @@ export default {
     }
   },
   beforeDestroy() {
+    clearTimeout(this.syncLocalSessionsTimeout)
     this.$eventBus.$off('change-lang', this.changeLanguage)
     this.$eventBus.$off('open-nh-dev-panel')
     document.removeEventListener('visibilitychange', this.visibilityChanged)
@@ -779,6 +908,7 @@ export default {
     this.$socket.off('user_media_progress_updated', this.userMediaProgressUpdated)
     if (this.cfSessionListener) this.cfSessionListener.remove()
     this.nhCompatCheckTimeouts.forEach(clearTimeout)
+    this.flushNhHomeBg()
   }
 }
 </script>
