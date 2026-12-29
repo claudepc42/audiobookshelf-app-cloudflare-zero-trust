@@ -61,12 +61,14 @@ class DownloadItemManager(
 
   /**
    * The pause of a server that couldn't be reached or wants a new Cloudflare login. [connection] is what the
-   * failed request was made with (see [connectionOf]); once that changes, the pause is over.
+   * failed request was made with (see [connectionOf]); once that changes, the pause is over. [tries] sets how
+   * long the next pause is, [triesAlone] are those in a row during which no other file was coming in.
    */
   private class Hold(
           val waitingFor: WaitingFor,
           val connection: String,
           val tries: Int,
+          val triesAlone: Int,
           val since: Long,
           val until: Long
   )
@@ -470,9 +472,9 @@ class DownloadItemManager(
   /**
    * The server couldn't be reached, or wants a new Cloudflare login. That says nothing about the file, so it
    * costs none of its retries. The whole server pauses, because its other files would fail the same way: longer
-   * after each try, and only until its connection or login changes. After [MAX_TRIES_WITHOUT_ANSWER] in a row
-   * it is given up on, unless another file still comes in. Without any network there are no tries to count, and
-   * a login is waited for.
+   * after each try, and only until its connection or login changes. It is given up on after
+   * [MAX_TRIES_WITHOUT_ANSWER] in a row. A try doesn't count while another file comes in: the server is there and
+   * may just allow only one at a time. Without any network there are no tries to count, and a login is waited for.
    */
   @Synchronized
   private fun waitForServer(
@@ -492,7 +494,8 @@ class DownloadItemManager(
     }
     val tries = (last?.tries ?: 0) + 1
     val isOnlyOne = runningPartsOf(serverId).none { it !== part }
-    if (waitingFor == WaitingFor.CONNECTION && tries > MAX_TRIES_WITHOUT_ANSWER && isOnlyOne) {
+    val triesAlone = if (isOnlyOne) (last?.triesAlone ?: 0) + 1 else 0
+    if (waitingFor == WaitingFor.CONNECTION && triesAlone > MAX_TRIES_WITHOUT_ANSWER) {
       giveUpOnServer(serverId, "$reason, $MAX_TRIES_WITHOUT_ANSWER times in a row")
       return
     }
@@ -500,7 +503,7 @@ class DownloadItemManager(
     val pause =
             if (waitingFor == WaitingFor.CLOUDFLARE_LOGIN) LOGIN_PAUSE_MS
             else min(FIRST_PAUSE_MS shl min(tries - 1, 5), MAX_PAUSE_MS)
-    holds[serverId] = Hold(waitingFor, connection, tries, now, now + pause)
+    holds[serverId] = Hold(waitingFor, connection, tries, triesAlone, now, now + pause)
     AbsLogger.info(tag, "$reason: downloads wait up to ${pause / 1000L}s before the next try")
 
     // Leaving or reaching home changes which address works. The player keeps track of that, but only while it
