@@ -5,7 +5,6 @@ import RealmSwift
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
-    lazy var window: UIWindow? = UIWindow(frame: UIScreen.main.bounds)
     var backgroundCompletionHandler: (() -> Void)?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
@@ -88,6 +87,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Force-instantiate the widget bridge so its NotificationCenter observers
         // are registered from app launch, not just whenever something first reads it.
         _ = WidgetDataBridge.shared
+
+        EndpointResolver.shared.start()
 
         return true
     }

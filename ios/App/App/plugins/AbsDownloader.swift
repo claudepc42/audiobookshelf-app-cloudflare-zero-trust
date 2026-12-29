@@ -32,49 +32,122 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
     // Download queue management
     private let downloadQueueLock = NSLock()
     private var pendingDownloadTasks: [DownloadItemPartTask] = []
-    private var activeDownloadTasks: Set<String> = [] // Track active task IDs
+    private var activeDownloadTasks: [String: DownloadItemPartTask] = [:] // By part id
     private let maxConcurrentDownloads = 3
-    
-    
+    private var lastRouteCheck = Date.distantPast
+
+    private let secureStorage = SecureStorage()
+
+    override public func load() {
+        NotificationCenter.default.addObserver(self, selector: #selector(leaveLan), name: EndpointResolver.routeChanged, object: nil)
+    }
+
+
     // MARK: - Request Building
 
     // Without this, downloads against a CF Zero Trust-protected server would hit the CF
     // challenge page instead of the real file — the ?token= query param only authenticates
     // against ABS itself, not CF's edge, which needs the Cookie header to let the request
-    // through at all. Mirrors InternalDownloadManager.kt's download()'s addHeader loop, with
-    // the same host-gate as HostFilteredHttpDataSource.kt (see AudioPlayer.swift's
-    // requestHostMatchesServer) so headers aren't sent to some other host.
-    private func buildDownloadRequest(for url: URL) -> URLRequest {
+    // through at all. Mirrors InternalDownloadManager.kt's download()'s addHeader loop. See
+    // Store.requestTargetIsPrimaryServer for why they only go to the exact primary address.
+    private func buildDownloadRequest(for url: URL, server: ServerConnectionConfig) -> URLRequest {
         var request = URLRequest(url: url)
-        if let customHeaders = Store.customHeaders, !customHeaders.isEmpty,
-           let serverHost = URL(string: Store.serverConfig?.address ?? "")?.host,
-           let requestHost = url.host,
-           requestHost == serverHost || requestHost.hasSuffix(".\(serverHost)") {
+        let customHeaders = server.id == Store.serverConfig?.id ? Store.customHeaders : secureStorage.getCustomHeaders(serverConnectionConfigId: server.id)
+        if let customHeaders = customHeaders, Store.requestTargetIsPrimaryServer(url.absoluteString, server: server) {
             for (key, value) in customHeaders {
                 request.setValue(value, forHTTPHeaderField: key)
             }
         }
+        // The app asks for this before a download, but one that was started at home can go on on the road
+        request.allowsCellularAccess = Database.shared.getDeviceSettings().downloadUsingCellular != "NEVER"
         return request
+    }
+
+    /// The address and the token are added when a download starts, not when it is queued: it can wait there for a
+    /// long time, and both can change in the meantime. See serverUrl in DownloadItemManager.kt.
+    private func createTask(for download: DownloadItemPartTask) -> URLSessionDownloadTask? {
+        guard let server = Database.shared.getServerConnectionConfigs().first(where: { $0.id == download.serverConnectionConfigId }) else { return nil }
+        // Only of the server that is connected it is known if the LAN address works
+        let address = server.id == Store.serverConfig?.id ? Store.effectiveAddress : server.address
+        var urlString = "\(address)\(download.serverPath)?token=\(server.token)"
+        if download.serverPath.hasSuffix("/cover") { urlString += "&format=jpeg" } // For cover images force to jpeg
+        guard let url = URL(string: urlString) else { return nil }
+
+        let task = session.downloadTask(with: buildDownloadRequest(for: url, server: server))
+        // Store the id on the task so the download item can be pulled from the database later
+        task.taskDescription = download.partId
+        EndpointResolver.shared.noteUse(server, url: urlString)
+        AbsLogger.info(message: "Starting download for \(download.filename) on the \(address == server.address ? "primary" : "LAN") address")
+        return task
     }
 
     // MARK: - Download Queue Management
 
     private func startNextDownloadInQueue() {
+        // The last check of the LAN can be minutes old, and one that failed would send a whole file through Cloudflare.
+        // So look again, and wait a bit longer for the answer. See refreshRouteForDownload in DownloadItemManager.kt.
+        let config = Store.serverConfig
         downloadQueueLock.lock()
-        defer { downloadQueueLock.unlock() }
+        let isCheckNeeded = !pendingDownloadTasks.isEmpty && config?.localAddress?.isEmpty == false && !EndpointResolver.shared.isUsingLan(config) && Date().timeIntervalSince(lastRouteCheck) > 60
+        if isCheckNeeded { lastRouteCheck = Date() }
+        downloadQueueLock.unlock()
+
+        if isCheckNeeded {
+            EndpointResolver.shared.resolve(force: true, timeout: 3) { [weak self] in self?.startDownloadsInQueue() }
+        } else {
+            startDownloadsInQueue()
+        }
+    }
+
+    private func startDownloadsInQueue() {
+        var failedPartIds: [String] = []
+        downloadQueueLock.lock()
 
         // Start downloads up to the max concurrent limit
         while activeDownloadTasks.count < maxConcurrentDownloads && !pendingDownloadTasks.isEmpty {
-            let nextTask = pendingDownloadTasks.removeFirst()
-            activeDownloadTasks.insert(nextTask.partId)
-            AbsLogger.info(message: "Starting download for \(nextTask.filename) (\(activeDownloadTasks.count)/\(maxConcurrentDownloads) active, \(pendingDownloadTasks.count) pending)")
-            nextTask.task.resume()
+            var download = pendingDownloadTasks.removeFirst()
+            download.task = createTask(for: download)
+            guard let task = download.task else {
+                AbsLogger.error(message: "Unable to start download for \(download.filename)")
+                failedPartIds.append(download.partId)
+                continue
+            }
+            activeDownloadTasks[download.partId] = download
+            AbsLogger.info(message: "\(activeDownloadTasks.count)/\(maxConcurrentDownloads) active, \(pendingDownloadTasks.count) pending")
+            task.resume()
         }
+
+        downloadQueueLock.unlock()
+        failedPartIds.forEach { markDownloadPartFailed($0) }
+    }
+
+    /// iOS goes on asking the same address for a download, for days if it has to. So away from home, start those
+    /// that were running on the LAN address again on the primary one.
+    @objc private func leaveLan() {
+        let config = Store.serverConfig
+        downloadQueueLock.lock()
+        defer { downloadQueueLock.unlock() }
+
+        for (partId, download) in activeDownloadTasks where download.serverConnectionConfigId == config?.id {
+            guard let oldTask = download.task, let url = oldTask.originalRequest?.url, EndpointResolver.shared.isLeftBehind(config, url: url.absoluteString),
+                  let newTask = createTask(for: download) else { continue }
+            activeDownloadTasks[partId]?.task = newTask
+            oldTask.cancel()
+            newTask.resume()
+        }
+    }
+
+    /// False for a task that leaveLan() has replaced
+    private func isCurrent(_ task: URLSessionTask) -> Bool {
+        downloadQueueLock.lock()
+        defer { downloadQueueLock.unlock() }
+        guard let partId = task.taskDescription, let currentTask = activeDownloadTasks[partId]?.task else { return true }
+        return currentTask.taskIdentifier == task.taskIdentifier
     }
 
     private func markDownloadTaskCompleted(_ taskId: String) {
         downloadQueueLock.lock()
-        activeDownloadTasks.remove(taskId)
+        activeDownloadTasks.removeValue(forKey: taskId)
         downloadQueueLock.unlock()
 
         // Try to start the next download
@@ -85,6 +158,8 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
     // MARK: - Progress handling
 
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard isCurrent(downloadTask) else { return }
+
         // Mirrors InternalDownloadManager.kt's onResponse redirect check: if the final response
         // host differs from the originally-requested host, a CF challenge redirect was likely
         // silently followed and downloaded instead of the real file — fail the download rather
@@ -93,48 +168,42 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
         let finalHost = downloadTask.response?.url?.host ?? ""
         if !originalHost.isEmpty && !finalHost.isEmpty && finalHost != originalHost {
             AbsLogger.error(message: "AbsDownloader: Download redirected to unexpected host \(finalHost) (expected \(originalHost)) — possible auth challenge")
-            AbsCfZeroTrust.notifyCfSessionExpired()
-            handleDownloadTaskUpdate(downloadTask: downloadTask) { downloadItem, downloadItemPart in
-                let realm = try Realm()
-                guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: downloadItemPart.id) else {
-                    throw LibraryItemDownloadError.downloadItemPartNotFound
-                }
-                try realm.write {
-                    liveDownloadItemPart.completed = true
-                    liveDownloadItemPart.failed = true
-                }
-            }
+            AbsCfZeroTrust.checkSessionAndNotify()
+            markDownloadPartFailed(downloadTask.taskDescription)
+            return
+        }
+
+        // To iOS an error reply is a finished download like any other
+        if let statusCode = (downloadTask.response as? HTTPURLResponse)?.statusCode, !(200...299).contains(statusCode) {
+            AbsLogger.error(message: "AbsDownloader: Download failed with status \(statusCode)")
+            markDownloadPartFailed(downloadTask.taskDescription)
             return
         }
 
         handleDownloadTaskUpdate(downloadTask: downloadTask) { downloadItem, downloadItemPart in
-            let realm = try Realm()
             let partId = downloadItemPart.id
-
-            // Get fresh reference to the object in this realm
-            guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                throw LibraryItemDownloadError.downloadItemPartNotFound
-            }
-
-            try realm.write {
-                liveDownloadItemPart.bytesDownloaded = liveDownloadItemPart.fileSize
-                liveDownloadItemPart.progress = 100
-                liveDownloadItemPart.completed = true
-            }
+            let filename = downloadItemPart.filename ?? partId
+            AbsLogger.info(message: "Download completed for \(filename)")
 
             do {
                 // Move the downloaded file into place
-                guard let destinationUrl = liveDownloadItemPart.destinationURL else {
+                guard let destinationUrl = downloadItemPart.destinationURL else {
                     throw LibraryItemDownloadError.downloadItemPartDestinationUrlNotDefined
                 }
                 try? FileManager.default.removeItem(at: destinationUrl)
                 try FileManager.default.moveItem(at: location, to: destinationUrl)
-                try realm.write {
-                    liveDownloadItemPart.moved = true
+                // Completed is the last step: when all parts are, the download is wrapped up on another thread
+                try self.updatePart(partId) { part in
+                    part.bytesDownloaded = part.fileSize
+                    part.progress = 100
+                    part.moved = true
+                    part.completed = true
                 }
+                AbsLogger.info(message: "Move completed for \(filename) to \(destinationUrl.path)")
             } catch {
-                try realm.write {
-                    liveDownloadItemPart.failed = true
+                try self.updatePart(partId) { part in
+                    part.failed = true
+                    part.completed = true
                 }
                 throw error
             }
@@ -142,34 +211,19 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
     }
     
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard isCurrent(task) else { return }
+
         handleDownloadTaskUpdate(downloadTask: task) { downloadItem, downloadItemPart in
             if let error = error {
-                let realm = try Realm()
-                let partId = downloadItemPart.id
-
-                // Get fresh reference to the object in this realm
-                guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                    throw LibraryItemDownloadError.downloadItemPartNotFound
+                try self.updatePart(downloadItemPart.id) { part in
+                    part.failed = true
+                    part.completed = true
                 }
 
-                try realm.write {
-                    liveDownloadItemPart.completed = true
-                    liveDownloadItemPart.failed = true
-                }
-
-                // Mirrors DownloadItemManager.kt's checkDownloadItemPart STATUS_FAILED branch —
-                // a hard download failure (not just a successful-but-redirected response, which
+                // A hard download failure (not just a successful-but-redirected response, which
                 // didFinishDownloadingTo already handles) can also mean a CF challenge rejected
-                // the request outright. Probe so the WebView re-auth flow can fire.
-                let address = Store.effectiveAddress
-                if !address.isEmpty {
-                    DispatchQueue.global(qos: .background).async {
-                        if AbsCfZeroTrust.doProbeCfChallenge(serverAddress: address) {
-                            AbsLogger.info(message: "AbsDownloader: CF session expired during download failure — notifying JS")
-                            AbsCfZeroTrust.notifyCfSessionExpired()
-                        }
-                    }
-                }
+                // the request outright. Test the session so the WebView re-auth flow can fire.
+                AbsCfZeroTrust.checkSessionAndNotify()
 
                 throw error
             }
@@ -188,17 +242,9 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
 
             // Only update the progress if we received accurate progress data
             if percentDownloaded >= 0.0 && percentDownloaded <= 100.0 {
-                let realm = try Realm()
-                let partId = downloadItemPart.id
-
-                // Get fresh reference to the object in this realm
-                guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                    throw LibraryItemDownloadError.downloadItemPartNotFound
-                }
-
-                try realm.write {
-                    liveDownloadItemPart.bytesDownloaded = Double(totalBytesWritten)
-                    liveDownloadItemPart.progress = percentDownloaded
+                try self.updatePart(downloadItemPart.id) { part in
+                    part.bytesDownloaded = Double(totalBytesWritten)
+                    part.progress = percentDownloaded
                 }
             }
         }
@@ -216,9 +262,34 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
         }
     }
     
+    private func markDownloadPartFailed(_ downloadItemPartId: String?) {
+        handleDownloadTaskUpdate(downloadItemPartId: downloadItemPartId) { downloadItem, downloadItemPart in
+            try self.updatePart(downloadItemPart.id) { part in
+                part.failed = true
+                part.completed = true
+            }
+        }
+    }
+
+    /// Changes a part in the database. Looked up inside the write, because the download can be removed by another thread
+    /// at any moment, and using a removed object crashes the app.
+    private func updatePart(_ partId: String, _ update: (DownloadItemPart) -> Void) throws {
+        let realm = try Realm()
+        try realm.write {
+            guard let part = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
+                throw LibraryItemDownloadError.downloadItemPartNotFound
+            }
+            update(part)
+        }
+    }
+
     private func handleDownloadTaskUpdate(downloadTask: URLSessionTask, progressHandler: DownloadProgressHandler) {
+        handleDownloadTaskUpdate(downloadItemPartId: downloadTask.taskDescription, progressHandler: progressHandler)
+    }
+
+    private func handleDownloadTaskUpdate(downloadItemPartId: String?, progressHandler: DownloadProgressHandler) {
         do {
-            guard let downloadItemPartId = downloadTask.taskDescription else { throw LibraryItemDownloadError.noTaskDescription }
+            guard let downloadItemPartId = downloadItemPartId else { throw LibraryItemDownloadError.noTaskDescription }
             AbsLogger.info(message: "Received download update for \(downloadItemPartId)")
             
             // Find the download item
@@ -232,12 +303,14 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
             // Call the progress handler
             do {
                 try progressHandler(downloadItem, part)
+                guard !part.isInvalidated else { return }
                 try? self.notifyListeners("onDownloadItemPartUpdate", data: part.asDictionary())
             } catch {
                 AbsLogger.error(message: "Error while processing progress")
                 debugPrint(error)
             }
-            
+            guard !downloadItem.isInvalidated else { return }
+
             // Update the progress
             downloadItem = downloadItem.freeze()
             self.progressStatusQueue.async(flags: .barrier) {
@@ -282,9 +355,16 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                         }
                     }
                     
-                    // Check for items done downloading
+                    // Check for items done downloading. The database decides: when parts finish at the same moment, a copy can
+                    // be a step behind, or arrive after its download was already handled.
                     if let activeDownloads = fetchActiveDownloads() {
-                        for item in activeDownloads.values {
+                        for itemId in activeDownloads.keys {
+                            guard let item = Database.shared.getDownloadItem(downloadItemId: itemId)?.freeze() else {
+                                self.progressStatusQueue.async(flags: .barrier) {
+                                    self.downloadItemProgress.removeValue(forKey: itemId)
+                                }
+                                continue
+                            }
                             if item.isDoneDownloading() { handleDoneDownloadItem(item) }
                         }
                     }
@@ -444,17 +524,13 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
             throw LibraryItemDownloadError.noMetadata
         }
 
-        let serverUrl = urlForTrack(item: item, track: track)
+        let serverPath = serverPathForTrack(item: item, track: track)
         let itemDirectory = try createLibraryItemFileDirectory(item: item)
         let localUrl = "\(itemDirectory)/\(filename)"
 
-        let task = session.downloadTask(with: buildDownloadRequest(for: serverUrl))
-        let part = DownloadItemPart(downloadItemId: downloadItemId, filename: filename, destination: localUrl, itemTitle: track.title ?? "Unknown", serverPath: Store.serverConfig!.address, audioTrack: track, episode: episode, ebookFile: nil, size: track.metadata?.size ?? 0)
+        let part = DownloadItemPart(downloadItemId: downloadItemId, filename: filename, destination: localUrl, itemTitle: track.title ?? "Unknown", serverPath: serverPath, audioTrack: track, episode: episode, ebookFile: nil, size: track.metadata?.size ?? 0)
 
-        // Store the id on the task so the download item can be pulled from the database later
-        task.taskDescription = part.id
-
-        return DownloadItemPartTask(part: part, task: task, partId: part.id, filename: filename)
+        return DownloadItemPartTask(part: part, serverPath: serverPath, serverConnectionConfigId: Store.serverConfig!.id, partId: part.id, filename: filename)
     }
     
     private func startLibraryItemEbookDownload(downloadItemId: String, item: LibraryItem, ebookFile: EBookFile) throws -> DownloadItemPartTask {
@@ -464,12 +540,8 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
         let localUrl = "\(itemDirectory)/\(filename)"
 
         let part = DownloadItemPart(downloadItemId: downloadItemId, filename: filename, destination: localUrl, itemTitle: filename, serverPath: serverPath, audioTrack: nil, episode: nil, ebookFile: ebookFile, size: ebookFile.metadata?.size ?? 0)
-        let task = session.downloadTask(with: buildDownloadRequest(for: part.downloadURL!))
 
-        // Store the id on the task so the download item can be pulled from the database later
-        task.taskDescription = part.id
-
-        return DownloadItemPartTask(part: part, task: task, partId: part.id, filename: filename)
+        return DownloadItemPartTask(part: part, serverPath: serverPath, serverConnectionConfigId: Store.serverConfig!.id, partId: part.id, filename: filename)
     }
     
     private func startLibraryItemCoverDownload(downloadItemId: String, item: LibraryItem) throws -> DownloadItemPartTask {
@@ -484,15 +556,11 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
         })
 
         let part = DownloadItemPart(downloadItemId: downloadItemId, filename: filename, destination: localUrl, itemTitle: "cover", serverPath: serverPath, audioTrack: nil, episode: nil, ebookFile: nil, size: coverLibraryFile?.metadata?.size ?? 0)
-        let task = session.downloadTask(with: buildDownloadRequest(for: part.downloadURL!))
 
-        // Store the id on the task so the download item can be pulled from the database later
-        task.taskDescription = part.id
-
-        return DownloadItemPartTask(part: part, task: task, partId: part.id, filename: filename)
+        return DownloadItemPartTask(part: part, serverPath: serverPath, serverConnectionConfigId: Store.serverConfig!.id, partId: part.id, filename: filename)
     }
     
-    private func urlForTrack(item: LibraryItem, track: AudioTrack) -> URL {
+    private func serverPathForTrack(item: LibraryItem, track: AudioTrack) -> String {
         // TODO: Future server release should include ino with AudioFile or FileMetadata
         let trackPath = track.metadata?.path ?? ""
         
@@ -507,8 +575,7 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
             audioFileIno = matchingAudioFile?.ino ?? ""
         }
 
-        let urlstr = "\(Store.effectiveAddress)/api/items/\(item.id)/file/\(audioFileIno)/download?token=\(Store.serverConfig!.token)"
-        return URL(string: urlstr)!
+        return "/api/items/\(item.id)/file/\(audioFileIno)/download"
     }
     
     private func createLibraryItemFileDirectory(item: LibraryItem) throws -> String {
@@ -552,7 +619,9 @@ typealias DownloadProgressHandler = (_ downloadItem: DownloadItem, _ downloadIte
 
 struct DownloadItemPartTask {
     let part: DownloadItemPart
-    let task: URLSessionDownloadTask
+    var task: URLSessionDownloadTask? // Set when it starts
+    let serverPath: String
+    let serverConnectionConfigId: String
     let partId: String // Cache the ID to avoid cross-thread Realm access
     let filename: String // Cache the filename to avoid cross-thread Realm access
 }

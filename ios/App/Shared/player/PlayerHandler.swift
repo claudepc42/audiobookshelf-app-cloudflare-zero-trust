@@ -6,13 +6,21 @@
 //
 
 import Foundation
+import AVFoundation
 import RealmSwift
+import UIKit
 
 class PlayerHandler {
     private static var player: AudioPlayer?
+    // What is left of a sleep timer that goes on with the next book, like on Android
+    private static var sleepTimeToKeep: (seconds: Double, since: Date)?
     
     public static func startPlayback(sessionId: String, playWhenReady: Bool, playbackRate: Float) {
         guard let session = Database.shared.getPlaybackSession(id: sessionId) else { return }
+
+        // The same book can go on as a transcode, then the sleep timer does too
+        let sleepChapterEnd = player?.getPlaybackSession()?.mediaItemId == session.mediaItemId ? player?.sleepTimeChapterStopAt : nil
+        if let sleepTime = player?.sleepTimeRemaining { sleepTimeToKeep = (sleepTime, Date()) }
 
         // Clean up the existing player, syncing + recording its final progress as a "Pause"
         // (matches the prior behavior when switching sessions mid-playback)
@@ -26,9 +34,35 @@ class PlayerHandler {
 
         // Create the audio player
         player = AudioPlayer(sessionId: sessionId, playWhenReady: playWhenReady, playbackRate: playbackRate)
+
+        if let sleepTime = sleepTimeToKeep, Date().timeIntervalSince(sleepTime.since) < 60 {
+            player?.setSleepTimer(secondsUntilSleep: sleepTime.seconds)
+        } else if let sleepChapterEnd = sleepChapterEnd {
+            player?.setChapterSleepTimer(stopAt: sleepChapterEnd)
+        }
+        sleepTimeToKeep = nil
     }
 
-    public static func stopPlayback(currentSessionId: String? = nil) {
+    /// True for a moment after the end of a book, until the next one starts
+    static var isWaitingForNext: Bool { player?.isWaitingForNext ?? false }
+
+    /// Keeps the app running after the end of a book until the next one has started. The audio is kept too: an app in the
+    /// background that gave it away can't start playing again.
+    static func waitForNext() {
+        var backgroundTask = UIBackgroundTaskIdentifier.invalid
+        let endWaiting = { [weak endedPlayer = player] in
+            guard backgroundTask != .invalid else { return }
+            endedPlayer?.stopWaitingForNext()
+            if !getPlayWhenReady() { try? AVAudioSession.sharedInstance().setActive(false) }
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ABS:waitForNext", expirationHandler: endWaiting)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: endWaiting)
+    }
+
+    public static func stopPlayback(currentSessionId: String? = nil, isStartingAnother: Bool = false) {
+        sleepTimeToKeep = isStartingAnother ? player?.sleepTimeRemaining.map { ($0, Date()) } : nil
         resetPlayer(firing: .stop)
         cleanupOldSessions(currentSessionId: currentSessionId)
         NowPlayingInfo.shared.reset()
@@ -52,8 +86,9 @@ class PlayerHandler {
         self.player?.getCurrentTime()
     }
     
+    /// True if it is playing, or will be as soon as it is ready
     public static func getPlayWhenReady() -> Bool {
-        self.player?.playWhenReady ?? false
+        return player?.isPlayingOrStarting ?? false
     }
     
     public static func setPlaybackSpeed(speed: Float) {
@@ -98,6 +133,12 @@ class PlayerHandler {
         return player.getPlaybackSession()
     }
     
+    /// - Returns: The saved session, for PlayerProgress.send()
+    public static func savePosition() -> PlaybackSession? {
+        guard let player = player else { return nil }
+        return player.savePosition(listeningSince: player.unsavedListeningSince)
+    }
+
     public static func seekForward(amount: Double) {
         guard let player = player else { return }
         guard player.isInitialized() else { return }
@@ -143,8 +184,9 @@ class PlayerHandler {
     private static func cleanupOldSessions(currentSessionId: String?) {
         do {
             let realm = try Realm()
+            // Also those of another server, a download plays without a connection to its own
             let oldSessions = realm.objects(PlaybackSession.self) .where({
-                $0.isActiveSession == true && $0.serverConnectionConfigId == Store.serverConfig?.id
+                $0.isActiveSession == true
             })
             try realm.write {
                 for s in oldSessions {
@@ -169,31 +211,21 @@ class PlayerHandler {
     /// terminal history event carrying that sync's real result.
     ///
     /// Matches MediaProgressSyncer.kt's stop()/pause() flow: sync first, then fire the event
-    /// with whatever result came back — rather than firing the event immediately (with no
-    /// data) and syncing as an unrelated side effect afterward, which is what this used to do
-    /// via AudioPlayer.pause()'s own async sync running after destroy() had already cleared
-    /// PlayerHandler.player. The session is frozen and captured here, before destroy() runs
-    /// and before the async sync below, since: (a) Realm objects are thread-confined and can't
-    /// cross into the Task unfrozen, and (b) the sync's own "delete session after a successful
-    /// sync of a no-longer-active session" cleanup (PlayerProgress.swift) can remove the live
-    /// Realm row before this continuation resumes — a frozen snapshot stays valid regardless,
-    /// so the event no longer silently vanishes depending on how that race lands.
+    /// with whatever result came back. The position is saved before the player is gone. The event
+    /// uses that saved (frozen) session: send() removes the live one once the server has it.
     private static func resetPlayer(firing eventKind: TerminalEventKind) {
         guard let currentPlayer = player else { return }
 
-        let session = currentPlayer.getPlaybackSession()?.freeze()
         let wasPlaying = currentPlayer.isPlaying()
-        let currentTime = currentPlayer.getCurrentTime()
+        let session = savePosition()
 
         currentPlayer.destroy()
         player = nil
 
         guard let session = session else { return }
         Task {
-            var syncResult: MediaSyncResult? = nil
-            if let currentTime = currentTime {
-                syncResult = await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: wasPlaying, isStopping: true)
-            }
+            let syncResult = await PlayerProgress.shared.send(session, rateLimit: false)
+            if !session.isLocal && session.serverConnectionConfigId == Store.serverConfig?.id { ApiClient.closePlaybackSession(session.id) }
             switch eventKind {
             case .stop:
                 MediaEventManager.stopEvent(session, syncResult: syncResult)

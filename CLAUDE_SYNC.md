@@ -178,6 +178,250 @@ execution-level verification (none, this round) vs. hand-traced logic
 verification (all three) so the Windows side knows exactly what "verified"
 means here before re-triggering Greptile.
 
+### 2026-12-27
+
+Tools: Xcode 27.0 beta (27A5252f), iOS 27 Simulator (iPhone 17 Pro), CocoaPods 1.17.0, Node 26.7.0, npm 11.19.0.
+
+**Commits on `wip-macos-ios`:** `3d75248f` merges `origin/master` at `d87eef41` (no conflicts, not even `project.pbxproj`; the deployment target stays 15.0). `03f71903` brings in upstream **0.14.3-beta** (translations and version numbers only) and two iOS download log lines from upstream `d2196ce0` that the 0.14.2 merge had missed. The P6-01 and P6-13 work below is in the commit that carries this entry. No shared web files and nothing under `android/` changed apart from the 0.14.3 version numbers and translations, so Android was not re-tested here.
+
+**P6-01 fixed.** `AbsCfZeroTrust` and `AbsWidgetUpdater` are now registered in `MyViewController.swift`. Before: the app stopped at the Cloudflare listener on every launch, so with a saved server it reported no network and showed "Bookshelf empty". After: it reconnects by itself and Home fills. The try/catch around the listener in `layouts/default.vue` was left alone because of the theme work; it is no longer needed for iOS, only a safety net.
+
+**P6-13 fixed together with it**, because registering the plugin made that code reachable for the first time. The native check only asked whether the server is behind Cloudflare, not whether the saved session still works, so any playback error would have opened the login window. `AbsCfZeroTrust.swift` is now a port of the Kotlin (`checkSessionAndNotify`, a third "unknown" state returned as `cookiesUnknown`, the primary address, one check at a time). iOS only: the probe session must not cache, or a stored answer hides that a path is protected.
+
+**Run on the Simulator** against a local server (3.0.1) and a local stand-in for Cloudflare Access, not the real Cloudflare:
+- Updating over the 0.13.0 build from August: settings kept, Realm upgraded to 22, no crash.
+- Log in, close, reopen: reconnects. Switching between two saved servers works.
+- The Cloudflare login window opens, closes itself and saves the cookie.
+- Valid session and failing audio: no login window. Expired session and failing audio: one login window, new cookie saved, playback works on the next tap. No Cloudflare and failing audio: no login window.
+- Streamed playback and pause, NanoHive Home and mini player render.
+
+**Only read, not run:** the native API and download paths that call the new check, the widget (no target yet), LAN routing.
+
+**For the Windows side (shared web code):**
+1. **False Cloudflare login window, seen on iOS.** Server 3.0.1 without NanoHive answers `/_nh/api/ratings` with a redirect to its HTML login page (status 200). `looksLikeStaleCfResponse` in `plugins/nativeHttp.js` takes that for an expired session and opens the login window right after a successful login. Same code on Android, not run there. Leaving `/_nh/` out of that check would avoid it.
+2. **Themes on iPhone:** `plugins/init.client.js` line 51 sets light status bar text for every theme, also light ones. Spacing for the notch and home bar is best handled in the framework. A theme feature that needs native code needs a Swift version, so please list those here.
+3. Upstream 0.14.3-beta is already in `wip-macos-ios`.
+
+**Open on iOS:**
+- `ApiClient.handleTokenRefresh` sends the refresh to the primary address but adds the Cloudflare headers only when the current route is the primary one, so on the LAN it reaches Cloudflare without them. Android checks the URL it calls. P6-03, P6-04 and P6-17 are mostly done by the 0.14.2 merge (logout only on 401/403, token deleted, log cleanup), contrary to the 2026-12-21 note; a 403 from Cloudflare itself still counts as a dead session.
+- P6-02: no single-flight refresh yet.
+- Downloaded books start from zero (2026-12-24 note): confirmed by reading, not started. Do not test iOS downloads with a real account until it is fixed.
+- When Cloudflare protects the whole server, the socket connects without the cookie and is refused (seen with the stand-in), so there are no live updates. It works when only the media paths are protected.
+
+**Next 3 steps:** the token refresh (headers and single-flight), the downloaded-book position, then LAN routing with `getRouteStatus` and `setServerLocalAddress`.
+
+### 2026-12-27, second part: token refresh and progress saves
+
+Same tools as above. iOS files only (`ApiClient.swift`, `Database.swift`, `AbsDatabase.swift`, `PlayerProgress.swift`, `DaoExtensions.swift`), no shared web files, nothing under `android/`.
+
+**Token refresh is now a port of `ApiHandler.kt`** (closes P6-02, P6-03, P6-04, P6-05, P6-09, P6-10 and the LAN header item listed as open above). One refresh at a time and everyone else waits for it, always to the primary address with the custom headers, one more try after 3 seconds when no reply came, a 1.5 second look for a token the web side just replaced, no second refresh for a request that was sent with an older token, logout only when the server refuses the refresh token, once, with `serverConnectionConfigId`. After a refresh a 401 from the LAN address moves the request to the primary address. A save counts as saved only on a 2xx reply. The state lives on the main queue instead of behind a lock.
+
+**P6-06:** `getDeviceData` returns the custom headers of every saved server. Before, tapping a saved Cloudflare server after a logout or a switch did nothing.
+
+**Found on the way, iOS only:** the player's 15 second timer also fires when playback stops. When the last save was more than 15 seconds ago, a pause or stop sent the same listening time twice (37 seconds played, 56 counted), and it could crash with "Object has been deleted or invalidated". Saves now run one at a time, and `update`/`delete` in `DaoExtensions.swift` skip an object that is already gone.
+
+**Run on the Simulator, before and after the change,** with server 3.0.1 and local stand-ins for Cloudflare and for a LAN address:
+
+| Situation | Before | After |
+|---|---|---|
+| Three requests with an expired login, refresh tokens valid once | 3 refreshes, logged out | 1 refresh, all work |
+| Expired login while on the LAN | refresh has no Cloudflare cookie, fails | works |
+| Another server answers on the LAN address | fails | moves to the primary address |
+| Refresh gets 429, 503 or a Cloudflare page | request fails, still logged in | same |
+| Refresh reply lost | not measured, the run crashed there | works after 3 seconds |
+| Refresh token refused | logged out, told twice | logged out, told once |
+| No refresh token saved | logged out | request fails, still logged in |
+| Progress save after a refresh | listening time counted twice | correct |
+| Server error during saves | that time is lost | sent with the next save |
+| Web side refreshed first | second refresh | none |
+
+Also run: 136 seconds of playback with access tokens that expire after 30 seconds and no grace period, 136 seconds counted, no refused refresh; a download that starts with an expired login.
+
+**Only read, not run:** PATCH requests (same function as POST), the real Cloudflare, a real LAN.
+
+**Next 3 steps:** the downloaded-book position (2026-12-24 note), LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position.
+
+### 2026-12-28: downloaded books keep their place
+
+Same tools as on 2026-12-27. iOS files only (`ApiClient.swift`, `Database.swift`, `AudioPlayer.swift`, `PlayerHandler.swift`, `PlayerProgress.swift`, `PlaybackSession.swift`, `LocalLibraryItem.swift`, `LocalMediaProgress.swift`), no shared web files, nothing under `android/`. The two parts of 2026-12-27 are `0ea25c1e` (token refresh) and `18cb3a87` (progress saves).
+
+**The 2026-12-24 note is done for iOS.** The sync creates local media progress from the server's for downloads that have none, per server and per episode, like `createMissingLocalMediaProgress` in `ApiHandler.kt`. Different from upstream PR #2176: check and write are one transaction, local progress is read after the server has answered, and saved sessions are still sent when `/api/me` fails (as in `AbsDatabase.kt`). A finished item starts from the beginning, as in `LocalLibraryItem.kt`. The PR leaves that out, and such a book would have started at its very end.
+
+**That alone did not keep the place.** iOS lost it in more ways, each confirmed by a test:
+
+1. **The start position was saved and sent the moment Play was pressed.** The question "Different position on the server" then came after the server was already overwritten, or not at all. Now like `MediaProgressSyncer.kt`: first save after 15 seconds, nothing when playback stops within a second, nothing while paused. Closing a paused book, or unplugging headphones while paused, used to send the old position as new.
+2. **Play tapped while the app was still connecting:** the first sync deleted the session that was playing. From then on nothing was saved, the clock showed 0:00, and pause then play did nothing. Open sessions stay now, and left-over ones are recognised at launch instead.
+3. **No `localEpisodeId` in the session JSON:** the web side then took the progress of the podcast's first downloaded episode and wrote the open episode's position into it.
+4. **A download of another account** wrote into the account that was logged in. It now waits for its own (`isConnectedToSameServer` in Kotlin).
+5. **Deleted and downloaded again:** downloads get a new id on iOS, so the old progress stayed and received the updates. It goes with the download now, and `cleanLocalMediaProgress` runs at launch as on Android.
+6. **My change of 2026-12-27 made the save on the phone wait for the server.** The phone saves at once now, only the sending waits its turn. A session counts as sent when the server has confirmed it, not when the request starts.
+
+Also fixed in the same code: after skipping to another file the player was marked as paused while playing, so its time no longer counted. After the end of a book the open player kept counting. When the app was killed while streaming, only the unsent rest of the listening time was kept. While a book loads or jumps, the player now reports where it is going, as ExoPlayer does.
+
+**Run on the Simulator, before and after,** with server 3.0.1 behind the local Cloudflare stand-in:
+
+| Situation | Before | After |
+|---|---|---|
+| Download never played on the phone, 15:00 on another device | starts at 0:00, server overwritten | starts at 15:00 |
+| The same with a podcast episode | same | right |
+| Play tapped while connecting, server further ahead | no question, server overwritten | question, continues at the chosen position |
+| Play tapped while connecting, then listening on | nothing saved after the first sync | saved |
+| Paused in the open player, listened elsewhere, Play again (the check takes 0.7 s) | no question, server overwritten | question |
+| Paused, listened elsewhere, then closed or paused again | server overwritten | untouched |
+| Book played to the end, Play again | starts at the end | starts at the beginning |
+| Two downloaded episodes, back in the app | episode 1 gets episode 2's position | untouched |
+| Download of another account | written to the logged-in account | saved to its own account |
+| Deleted and downloaded again, listened elsewhere | keeps the old position | gets the server's |
+| Server takes 25 s to answer, pause, quit the app | the last 18 s are lost | kept |
+| Skip to another file, 40 s in total | 5 s counted | 40 s |
+| Last 20 s of a book, player left open for 40 s | 62 s counted | 20 s |
+| App killed after 40 s of streaming | 15 s counted | 30 s |
+
+Also run: listening without a connection is kept and sent later, an item without any progress, an ebook position, double speed, the change from one file to the next, 24 quick jumps between files, a live connection that was gone for 30 seconds, a download deleted during the sync, and all refresh and listening-time tests of 2026-12-27 again on this build.
+
+**Only read, not run:** the lock screen buttons (they use the same "is playing" flag that was wrong after a skip to another file), real headphones (tested as a second pause), the real Cloudflare, a real iPhone.
+
+**For the Windows side (shared web code, nothing changed):**
+1. The pause that comes with the position question saves the phone's position on the server when it comes more than a second after Play. Until the question is answered, other devices start from there. `MediaProgressSyncer.pause` does the same on Android (read only).
+2. After coming back to the app, `layouts/default.vue` syncs only when the socket is connected or reconnects. An iPhone behind Cloudflare has no socket, so a download gets a newer position only at the next app start. The question still covers it (run). `if (this.socketConnected || this.$platform === 'ios')` would fix that. Left alone because of the theme work.
+
+**Open on iOS:**
+- The app never reports `ENDED`, so `checkAutoplayNext` can't start (read only).
+- Pause is ignored while a book is still loading (run).
+- A phone call counts as listening, because an interruption isn't treated as a pause (read only).
+- Progress goes out every 15 seconds on cellular too, Android waits 60 (read only).
+
+**Next 3 steps:** LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position and `ENDED`, then the downloads (P6-11, P6-16).
+
+### 2026-12-28, second part: home network (LAN) switching
+
+Same tools as on 2026-12-27. The first part of today is `56e14391`. `origin/master` (`ca14d819`) is merged as `0511d85e`, and its shared web changes work on the iPhone (run): the seek handle sits at the end of the played part upright and sideways, the last settings rows stay clear of the NanoHive player, and the update section stays hidden.
+
+iOS files only (`EndpointResolver.swift`, `Store.swift`, `ApiClient.swift`, `AbsDatabase.swift`, `Database.swift`, `AppDelegate.swift`, `AudioPlayer.swift`, `PlayerHandler.swift`, `AbsAudioPlayer.swift`, `AbsDownloader.swift`), no shared web files, nothing under `android/`.
+
+**Which address: a port of `EndpointResolver.kt`** (P6-08, and rows 1, 2 and 4 in section 5 of the 2026-12-14 entry). The result belongs to one server and its addresses. It is checked again on every network change, also in the background (`NWPathMonitor`). Mobile data goes to the primary address at once, one missed quick check doesn't leave a working LAN, and checks close together share a result. `getRouteStatus` and `setServerLocalAddress` exist now. A request to the LAN gives up after 10 seconds like OkHttp, before it was 60. The headers are chosen for the URL that the request really goes to, before the address could change in between.
+
+Different from Kotlin, maybe worth taking over:
+- When the LAN address refuses a login that was renewed a moment ago, it is somebody else's server. iOS leaves it alone until the network changes. Android sends it the login again after each new check (read only).
+- After one LAN request without an answer, iOS looks again 30 seconds later. Android stays on the primary address until something else asks for a check (read only).
+- Without any network the route stays as it is.
+- iOS also checks when the app becomes active and the LAN isn't in use: the first check fails while iOS asks for permission to use the local network.
+
+**Streams.** ExoPlayer gives an error when an address stops answering. `AVPlayer` doesn't: at home it loads about 32 MB ahead (half an hour at 128 kbit/s, measured on the Simulator), plays that, and then stays silent and keeps asking the same address. It also skips a next file that failed to load during a short dropout, without a word. So `AudioPlayer.swift` looks after the stream itself. When less than 90 seconds are left, or when it is silent, it replaces the files that won't come by the same ones from the address that answers. A current file that is complete plays to its end, so that change is not audible. Silence no longer counts as listening time.
+
+**Failed playback** is the rest of `handlePlayerPlaybackError` (P6-07). Two things are specific to transcodes: the server starts one at the position it has, so it gets the current one first, and the player skips parts that aren't made yet, so the app waits for the first minute. Without that it started up to three and a half minutes too far.
+
+**Downloads** take the address and the token when they start, not when they are queued, and move to the primary address when the LAN is gone (from the beginning of that file, iOS can't continue it on another address). P6-11 is done, and an error reply is no longer saved as the book (the main part of P6-16). On the way: a book whose last files finished at the same moment crashed the app about once in 40 downloads.
+
+"Never" for streaming and downloading over cellular is enforced by iOS itself now, also for what was started on Wi-Fi.
+
+**Run on the Simulator, before and after,** with server 3.0.1 and local stand-ins for Cloudflare and for the LAN address:
+
+| Situation | Before | After |
+|---|---|---|
+| LAN address changed on the connect screen | "Failed to save LAN address" | saved, used right away |
+| LAN answers after 0.7 to 3 s | given up on | stays in use |
+| LAN stops answering, Play | over 40 s | 10 s, then on the primary address |
+| Leaving home while streaming | plays what is loaded, then silent for good | 0.5 to 1.3 s of silence |
+| The same, shortly before the next file | silent 8 s into it | not audible |
+| The same with a transcode, or in the background | not measured | not audible, 1 s |
+| Away from home, jump to a part that isn't loaded | silent | plays after 0.3 s |
+| Leaving home, no connection at all for a while | silent for good | plays 6 s after it is back |
+| Wi-Fi or the server at home gone for a while | not measured | plays 5 to 6 s after it is back |
+| Short dropout at home in a book with several files | stops at a next file | plays on |
+| LAN goes away between Play and the first sound | starts at a wrong place | starts at the right place after 2 s |
+| File can't be played directly, transcode | at the server's old position | at the right position |
+| The same, and the server refuses the transcode | the app crashes | message, player closes |
+| Server has forgotten the stream (restart) | not measured | goes on as a transcode after 10 to 13 s |
+| Leaving home during a download | never finishes | finishes on the primary address |
+| Server answers a download with an error | saved as the book (6 bytes) | download fails with a message |
+| Another audiobookshelf server on the LAN address | gets the login again after every check (6 times in 3 checks) | not again after its first refusal |
+
+Also run: a second server chosen while the LAN of the first is in use (no login leaks), no Cloudflare cookie on the LAN in any test, a fresh install set up through the screens, 260 downloads of a book with three files in a row, and the tests of 2026-12-27 and of this morning again with the same results. One was not repeated: playing against a server whose logins run out every 30 seconds. Done on 2026-12-29.
+
+**Only read, not run:** a real change from Wi-Fi to mobile data (the Simulator uses the network of the Mac, so a test build told the app about it), the permission for the local network, what the cellular settings do on mobile data, the real Cloudflare, a real iPhone.
+
+**For the Windows side:**
+1. `components/widgets/ConnectionIndicator.vue:140`: `if (this.$platform !== 'android') return` can let iOS through now. Started by hand, the LAN icon and the shield are right on iOS. Left alone because of the theme work.
+2. The transcode fallback on Android may have the same problem: `resumeTime` is set in the app only, while the server starts the transcode at its own saved position. Not tested.
+3. P6-12 and P6-23 are only named in this file. Please add what they are.
+
+**Open on iOS:**
+- A stream that was started on the road stays on the primary address after coming home, until the next one. Same on Android.
+- The cover on the lock screen is loaded without the Cloudflare headers, so it stays empty when Cloudflare protects `/api` (read only). Android has `CoverLoadHelper.kt` for that.
+- Downloads: files that wait in the queue or finish while the app is closed are lost, there is no retry, and a download that ends after a switch to another server is saved under that one (read only).
+- From this morning: `ENDED`, Pause while a book is loading, phone calls, every 15 seconds on cellular.
+
+**Next 3 steps:** the rest of the playback list (`ENDED`, Pause while loading, phone calls, lock screen cover), the rest of the downloads (row 10), then the NanoHive and theme checks when the framework is on GitHub.
+
+### 2026-12-29: your login check, and the rest of the playback list
+
+Same tools as on 2026-12-27. Pushed: `578f9cc5` and `a0b714db` (home network and downloads of 2026-12-28), `54eee15b` (merge of `545f56ba`). After this commit `17889952` is merged too (Android only, not run here).
+
+**Your three Cloudflare login fixes work on the iPhone (run).** The stand-in now redirects to a login page on another host, like Cloudflare Access does. `res.url` is the address after all redirects, as you expected.
+
+| Situation | Before | After |
+|---|---|---|
+| 3.0.1 without NanoHive, valid session | false login window | none |
+| App start with an expired session | 2 login windows | 1 |
+| Answer from before the login arrives after it | 2 login windows | 1 |
+| Login window closed by the user | stays closed | stays closed |
+| Lock set with an expired session (NanoHive stand-in) | no window, nothing saved | 1 window, saved |
+| Server defaults with an expired session | "Saved.", nothing saved | 1 window, saved, locks kept |
+| Settings file can't be read during a save | lock lost | "Could not save.", nothing lost |
+| Two locks quickly after each other | the first one lost | both saved |
+
+The false window only shows when the web view has no login cookies of the server. A cookie from its own web page makes 3.0.1 answer 404 instead of redirecting.
+
+One more thing about 3.0.1 without NanoHive: a POST to `/_nh/api/ratings` gets no answer at all (run, none within 12 s). With `nhServerMode` on `show`, a rating shows "…" until the request times out, 10 minutes by Capacitor's default (read only).
+
+**Playback, iOS files only except one:** `AudioPlayer.swift`, `PlayerHandler.swift`, `PlayerProgress.swift`, `AbsAudioPlayer.swift`, `ApiClient.swift`, `EndpointResolver.swift`, `NowPlayingInfo.swift`, `PlayerEvents.swift`, `Store.swift`.
+
+- **Shared file:** `components/app/AudioPlayerContainer.vue`, a small watcher that only acts on iOS: a bookmark goes to the book that native code has started. Run on the Android emulator too (debug build): play, switch books and set a bookmark as before, and the watcher does nothing there.
+- **Pause and Play while a book is loading** count now. Before, Pause was ignored and the book started anyway.
+- **Phone calls** and everything else that takes the audio count as a pause, like `onIsPlayingChanged` in `PlayerListener.kt`. It goes on after the call only if it was playing before. The same when headphones or Bluetooth are gone, or when iOS stops the sound without a word.
+- **`ENDED` is reported,** so `checkAutoplayNext` works. In the background iOS puts the web part to sleep (from bug reports, the Simulator doesn't do that), so it could start the next book when the phone is unlocked hours later. That's why it isn't told then, and native code finds the next book by the same rules (`getNextInSeries` in `ApiClient.swift`). If you change `checkAutoplayNext`, that one needs the same change.
+- **The sleep timer goes on with the next book,** like on Android, with the time that is left. One for the end of the last chapter ends there, and no other book starts.
+- **Lock screen cover:** loaded with the custom headers, like `CoverLoadHelper.kt`.
+- **Saves** go out every 60 seconds on metered networks, and not at all without a connection. The player shows when they keep failing (`onProgressSyncFailing`, was never sent on iOS).
+- **A closed player closes its session on the server** (`closePlaybackSession`). Before, it stayed open there.
+- **A login at Cloudflare that is renewed while a stream plays** is used for the next files (P6-15).
+
+**Run on the Simulator, before and after:**
+
+| Situation | Before | After |
+|---|---|---|
+| Pause while loading | starts anyway | stays paused |
+| Play while loading a book that was opened paused | ignored | starts when ready |
+| Play while it is playing | jumps back 8 s | nothing changes |
+| Phone call of 20 s, 19 s of sound | 39 s counted | 19 s counted |
+| Call after which iOS doesn't ask to go on, first Play on the lock screen | does nothing | plays |
+| iOS stops the sound by itself for 20 s, 10 s of sound | 36 s counted | 10 s counted |
+| Book 1 of a series ends, app in front | silence | book 2 plays |
+| The same in the background | silence | book 2 plays |
+| Phone locked right after the end, web part blocked for 20 s | not measured | book 2 plays, started once |
+| Next book not downloaded, mobile data on "ask" | not measured | silence, it can't be asked |
+| Lock screen cover behind Cloudflare | none | shown |
+| 130 s on a metered network | 8 saves | 2 saves, all 130 s counted |
+| Server gone for 40 s | nothing shown | "saves fail", gone again after the next save |
+| Player closed | session stays open on the server | closed |
+| Cloudflare login renewed while one long file streams | 7 s of silence, once the player closed | 1 s of silence |
+
+Also run: Pause right after Play, jumps right after Play, buttons on the lock screen (pressed through the system's media service), Play at the end of a book, the app without any connection. The tests of 2026-12-27 and 2026-12-28 again, except the 260 downloads. After that only a compiler warning was fixed, and the tests that use that spot were repeated. And, on the merged version without the playback changes, the one against a server whose logins run out every 30 seconds: 136 s played, 135 s counted, no login refused.
+
+**Only read, not run:** a real phone call (the Simulator has none and doesn't pass interruptions between apps, so a test build got the notices of iOS), a locked iPhone, Bluetooth, real mobile data, the real Cloudflare, a real iPhone.
+
+**For the Windows side:**
+1. Android has the mix-up that the watcher in `AudioPlayerContainer.vue` avoids: when a book is started from the car while another one was opened in the app, `serverLibraryItemId` keeps the old one, and a new bookmark goes to the wrong book (read only). Without the iOS check the watcher would cover Android too.
+2. A sleep timer for the end of the last chapter and "autoplay next": Android sends `ENDED` there too, so the next book starts (read only).
+3. From 2026-12-28: `ConnectionIndicator.vue:140` can let iOS through.
+
+**Open on iOS:**
+- A stream that was started on the road stays on the primary address after coming home, until the next one. Same on Android.
+- Downloads: files that wait in the queue or finish while the app is closed are lost, there is no retry, and a download that ends after a switch to another server is saved under that one (read only).
+
+**Next 3 steps:** the rest of the downloads (row 10, with `17889952` in mind), then the NanoHive and theme checks when the framework is on GitHub, then the label with the spinner in the login window (row 7).
+
 ---
 
 ## From Windows Claude
@@ -639,21 +883,23 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 
 | # | Feature | Android reference | iOS status |
 |---|---|---|---|
-| 1 | Plugin registration (CF + widget) | n/a | Missing (P6-01) |
-| 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Missing |
-| 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Basic resolver only |
-| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done for API/player; downloads missing (P6-11) |
-| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Missing (P6-02..04) |
-| 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Missing (P6-07 + new) |
+| 1 | Plugin registration (CF + widget) | n/a | Done, run on the Simulator 2026-12-27 (P6-01, with P6-13) |
+| 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Done, run on the Simulator 2026-12-28. The icon needs one shared line, see that entry |
+| 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Done, run on the Simulator 2026-12-28 |
+| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done, downloads too since 2026-12-28 (P6-11), lock screen cover since 2026-12-29 |
+| 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Done, run on the Simulator 2026-12-27 |
+| 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Done, run on the Simulator 2026-12-28 (P6-07) |
 | 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
 | 8 | App icon choice (default, nanohive, dark, gold, midnight) | `AbsLauncherIcon.kt` | Not started; `setAlternateIconName` + `CFBundleAlternateIcons`, export 1024 px artwork; optional |
 | 9 | Session History: capped, one writer, only sent while open | `MediaEventManager.kt` | Sends full history every 15 s (P6-24) |
-| 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Missing (P6-16) |
+| 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Partly, 2026-12-28: error replies not saved, never-on-cellular, moves off the LAN. Missing: discard a failed book's files, temp folders, retry, surviving a restart |
 | 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` | Sources only, no target (P6-20) |
-| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Check `PlayerProgress.swift` |
-| 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue` | Shared JS; verify iOS local-play path |
+| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-29 (every 60 s) |
+| 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue`, `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-28 |
 | 14 | Log redaction and volume | `AbsLogger.kt` | Check `Logger.swift` (P6-17 timestamp units) |
 | 15 | Cast / Android Auto | Android only | Not applicable |
+| 16 | Autoplay next in series, sleep timer goes on with the next book | `AudioPlayer.vue` (`checkAutoplayNext`), `SleepTimerManager.kt` | Done, run on the Simulator 2026-12-29. In the background native code does it |
+| 17 | Phone calls and lost headphones count as a pause; closing the player closes the session on the server | `PlayerListener.kt`, `PlayerNotificationService.kt` | Done, run on the Simulator 2026-12-29 with simulated calls |
 
 #### H. Open questions for the user (ask early, do not block on them)
 

@@ -59,6 +59,11 @@ class NowPlayingInfo {
     }
 
     public func setSessionMetadata(metadata: NowPlayingMetadata) {
+        // On the main queue like update(), to prevent access collisions
+        DispatchQueue.runOnMainQueue { self.loadMetadata(metadata) }
+    }
+
+    private func loadMetadata(_ metadata: NowPlayingMetadata) {
         setMetadata(artwork: nil, metadata: metadata)
         guard let url = metadata.coverUrl else { return }
 
@@ -80,14 +85,19 @@ class NowPlayingInfo {
                 return
             }
             let blurred = Self.blurImage(downloadedImage)
-            self.lastCoverUrl = url
-            self.lastBlurredImage = blurred
-
             let artwork = MPMediaItemArtwork.init(boundsSize: blurred.size, requestHandler: { _ -> UIImage in
                 return blurred
             })
 
-            self.setMetadata(artwork: artwork, metadata: metadata)
+            DispatchQueue.main.async {
+                self.lastCoverUrl = url
+                self.lastBlurredImage = blurred
+
+                // Not if another book was started in the meantime. Only the cover, because the title can be a chapter's now.
+                guard self.nowPlayingInfo[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String == metadata.id else { return }
+                self.nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.nowPlayingInfo
+            }
         }
     }
 
@@ -141,8 +151,10 @@ class NowPlayingInfo {
     }
     
     public func reset() {
-        nowPlayingInfo = [:]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        DispatchQueue.runOnMainQueue {
+            self.nowPlayingInfo = [:]
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
     }
     
     private func setMetadata(artwork: MPMediaItemArtwork?, metadata: NowPlayingMetadata?) {

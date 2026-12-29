@@ -206,7 +206,7 @@ extension LocalLibraryItem {
             updatedAt: dateNow,
             timeListening: 0.0,
             audioTracks: audioTracks,
-            currentTime: mediaProgress?.currentTime ?? 0.0,
+            currentTime: mediaProgress?.isFinished == true ? 0.0 : mediaProgress?.currentTime ?? 0.0,
             libraryItem: nil,
             localLibraryItem: self,
             serverConnectionConfigId: self.serverConnectionConfigId,
@@ -216,6 +216,10 @@ extension LocalLibraryItem {
     
     func delete() throws {
         try self.realm?.write {
+            // The next download of this item gets a new id. Progress left behind here would receive its updates.
+            if let localMediaProgress = self.realm?.objects(LocalMediaProgress.self).where({ $0.localLibraryItemId == self.id }) {
+                self.realm?.delete(localMediaProgress)
+            }
             self.realm?.delete(self.localFiles)
             self.realm?.delete(self)
         }

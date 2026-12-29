@@ -16,6 +16,8 @@ class Database {
     private init() {
       do {
         try cleanExpiredLogs()
+        try cleanLocalMediaProgress()
+        try closeLeftOverSessions()
       } catch {
           debugPrint(error)
       }
@@ -67,16 +69,31 @@ class Database {
         }
     }
 
-    public func updateServerConnectionConfigToken(newToken: String) {
+    public func updateServerConnectionConfigToken(id: String, newToken: String) {
         do {
             let realm = try Realm()
-            if let config = realm.objects(ServerConnectionConfig.self).first(where: { $0.index == getLastActiveConfigIndex() }) {
+            if let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id) {
                 try realm.write {
                     config.token = newToken
                 }
             }
         } catch {
             debugPrint("Failed to update server connection config token: \(error)")
+        }
+    }
+
+    /// - Returns: False if there is no such server
+    public func updateServerConnectionConfigLocalAddress(id: String, localAddress: String?) -> Bool {
+        do {
+            let realm = try Realm()
+            guard let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id) else { return false }
+            try realm.write {
+                config.localAddress = localAddress
+            }
+            return true
+        } catch {
+            AbsLogger.error(message: "Failed to update server connection config LAN address", error: error)
+            return false
         }
     }
 
@@ -270,6 +287,7 @@ class Database {
     public func getAllLocalMediaProgress() -> [LocalMediaProgress] {
         do {
             let realm = try Realm()
+            realm.refresh() // The sync with the server writes from another thread
             return Array(realm.objects(LocalMediaProgress.self))
         } catch {
             debugPrint(error)
@@ -281,6 +299,7 @@ class Database {
     public func getLocalMediaProgress(localMediaProgressId: String) -> LocalMediaProgress? {
         do {
             let realm = try Realm()
+            realm.refresh() // Playback starts from here, so it must not be an old copy
             return realm.object(ofType: LocalMediaProgress.self, forPrimaryKey: localMediaProgressId)
         } catch {
             debugPrint(error)
@@ -353,5 +372,21 @@ class Database {
         try realm.write {
             realm.delete(realm.objects(LogEntry.self).filter("timestamp < %@", keepLogCutoffMs))
         }
+    }
+
+    // Remove any local media progress where the local media item is not found, same as DbManager.kt. Downloads get a new
+    // id each time, so progress left over from a deleted one would receive the updates meant for the new one.
+    private func cleanLocalMediaProgress() throws {
+        let realm = try Realm()
+        let localLibraryItemIds = Set(realm.objects(LocalLibraryItem.self).map { $0.id })
+        let leftOver = Array(realm.objects(LocalMediaProgress.self).filter { !localLibraryItemIds.contains($0.localLibraryItemId) })
+        try realm.write { realm.delete(leftOver) }
+    }
+
+    // The player isn't open yet, so these are from before the app was closed
+    private func closeLeftOverSessions() throws {
+        let realm = try Realm()
+        let sessions = Array(realm.objects(PlaybackSession.self).where { $0.isActiveSession })
+        try realm.write { sessions.forEach { $0.isActiveSession = false } }
     }
 }

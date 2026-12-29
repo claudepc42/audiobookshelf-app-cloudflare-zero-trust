@@ -15,4 +15,7 @@ enum PlayerEvents: String {
     case failed = "com.audiobookshelf.app.player.failed"
     case localProgress = "com.audiobookshelf.app.player.localProgress"
     case mediaItemHistoryUpdated = "com.audiobookshelf.app.player.mediaItemHistoryUpdated"
+    case nextWanted = "com.audiobookshelf.app.player.nextWanted"
+    case syncFailing = "com.audiobookshelf.app.player.sync.failing"
+    case syncSuccess = "com.audiobookshelf.app.player.sync.success"
 }

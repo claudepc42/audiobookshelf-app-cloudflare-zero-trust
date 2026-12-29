@@ -32,7 +32,9 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
     public var jsName = "AbsDatabase"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setCurrentServerConnectionConfig", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setServerLocalAddress", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "resolveEndpoint", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getRouteStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getEffectiveAddress", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeServerConnectionConfig", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getRefreshToken", returnType: CAPPluginReturnPromise),
@@ -107,21 +109,39 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
 
         Store.serverConfig = config
         let savedConfig = Store.serverConfig
-        // Re-fetch Store.serverConfig inside the async closure rather than passing savedConfig
-        // across the thread boundary — it's a live Realm object created on this (calling)
-        // thread, and EndpointResolver.resolve reads its properties, which is a thread-
-        // confinement violation Realm crashes on. Matches resolveEndpoint's pattern below.
-        DispatchQueue.global(qos: .utility).async {
-            EndpointResolver.shared.resolve(config: Store.serverConfig)
-        }
         call.resolve(convertServerConnectionConfigToJSON(config: savedConfig!, customHeaders: Store.customHeaders))
+
+        // A token refresh saves the config too. Only a new server or a changed address needs a check, and
+        // native requests use the primary address until it's done.
+        if EndpointResolver.shared.needsResolve(savedConfig) {
+            EndpointResolver.shared.resolve()
+        }
+    }
+
+    /// Changes only the LAN address of a saved server, without logging in or switching to it
+    @objc func setServerLocalAddress(_ call: CAPPluginCall) {
+        guard let id = call.getString("serverConnectionConfigId") else { return call.reject("serverConnectionConfigId is required") }
+        let entered = call.getString("localAddress", "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard Database.shared.updateServerConnectionConfigLocalAddress(id: id, localAddress: entered.isEmpty ? nil : entered) else {
+            return call.reject("Server connection config not found")
+        }
+        // Re-check the route if this is the server in use
+        if let config = Store.serverConfig, config.id == id, EndpointResolver.shared.needsResolve(config) {
+            EndpointResolver.shared.resolve { call.resolve() }
+        } else {
+            call.resolve()
+        }
     }
 
     @objc func resolveEndpoint(_ call: CAPPluginCall) {
-        DispatchQueue.global(qos: .utility).async {
-            EndpointResolver.shared.resolve(config: Store.serverConfig)
-            call.resolve()
-        }
+        EndpointResolver.shared.resolve { call.resolve() }
+    }
+
+    /// Which route native requests are using, for the top-bar icons: whether the LAN address is the one in
+    /// use, and how long ago a request last went out on each route (-1 = not this run)
+    @objc func getRouteStatus(_ call: CAPPluginCall) {
+        call.resolve(EndpointResolver.shared.routeStatus(Store.serverConfig))
     }
 
     @objc func getEffectiveAddress(_ call: CAPPluginCall) {
@@ -185,8 +205,9 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
 
         call.resolve([
             "serverConnectionConfigs": configs.map { config in
-                let headers = config.id == activeId ? Store.customHeaders : nil
-                return convertServerConnectionConfigToJSON(config: config, customHeaders: headers)
+                // Every saved server's headers, not only the active one's: without its CF cookie a saved server
+                // doesn't count as a Cloudflare connection, and connecting to it again fails
+                return convertServerConnectionConfigToJSON(config: config, customHeaders: secureStorage.getCustomHeaders(serverConnectionConfigId: config.id))
             },
             "lastServerConnectionConfigId": activeId as Any,
             "deviceSettings": deviceSettingsToJSON(settings: settings)
