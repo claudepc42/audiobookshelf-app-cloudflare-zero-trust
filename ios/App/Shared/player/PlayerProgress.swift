@@ -12,7 +12,10 @@ import RealmSwift
 class PlayerProgress {
     public static let shared = PlayerProgress()
     
-    private static var TIME_BETWEEN_SESSION_SYNC_IN_SECONDS = 15.0
+    /// Like in MediaProgressSyncer.kt less often on a metered network. In Low Power Mode too, to save the battery.
+    private static var secondsBetweenSyncs: TimeInterval {
+        return EndpointResolver.shared.isMetered || ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 15
+    }
     
     private init() {}
     
@@ -69,6 +72,8 @@ class PlayerProgress {
     // session itself keeps the total, which is what the server expects when a session is sent after a restart.
     private var listeningTimeSent: [String: Double] = [:]
 
+    private var failedSyncs = 0
+
 
     // MARK: - SYNC LOGIC
 
@@ -122,11 +127,6 @@ class PlayerProgress {
     
     @discardableResult
     private func updateServerSessionFromLocalSession(sessionId: String, rateLimitSync: Bool = false) async throws -> MediaSyncResult {
-        if ProcessInfo.processInfo.isLowPowerModeEnabled == true {
-            PlayerProgress.TIME_BETWEEN_SESSION_SYNC_IN_SECONDS = 60.0
-        } else {
-            PlayerProgress.TIME_BETWEEN_SESSION_SYNC_IN_SECONDS = 15.0
-        }
         let notSent = MediaSyncResult(serverSyncAttempted: false, serverSyncSuccess: nil, serverSyncMessage: nil)
 
         guard let session = Database.shared.getPlaybackSession(id: sessionId)?.freeze() else { return notSent }
@@ -136,8 +136,10 @@ class PlayerProgress {
         // False when a pause or the request before this one has sent everything already
         let isSending = session.hasUnsentChanges
         if isSending {
+            // It is saved on the phone. No connection at all is not a failure to tell the user about.
+            guard EndpointResolver.shared.isOnline else { return notSent }
             // If required, rate limit requests. A second less, because the timer that saves every 15 seconds can be a little early
-            if rateLimitSync && Date().timeIntervalSince(lastRequestAt) < PlayerProgress.TIME_BETWEEN_SESSION_SYNC_IN_SECONDS - 1 { return notSent }
+            if rateLimitSync && Date().timeIntervalSince(lastRequestAt) < Self.secondsBetweenSyncs - 1 { return notSent }
             lastRequestAt = Date()
             AbsLogger.info(message:"Sending sessionId(\(session.id)) to server with currentTime(\(session.currentTime))")
 
@@ -149,6 +151,7 @@ class PlayerProgress {
                 success = await ApiClient.reportPlaybackProgress(report: playbackReport, sessionId: session.id)
                 if success { listeningTimeSent[session.id] = session.timeListening }
             }
+            noteSync(success)
             guard success else { return MediaSyncResult(serverSyncAttempted: true, serverSyncSuccess: false, serverSyncMessage: "Failed to sync playback progress") }
         }
 
@@ -163,6 +166,17 @@ class PlayerProgress {
         return isSending ? MediaSyncResult(serverSyncAttempted: true, serverSyncSuccess: true, serverSyncMessage: nil) : notSent
     }
     
+    /// Tells the web part when saves keep failing, the player shows it then
+    private func noteSync(_ success: Bool) {
+        failedSyncs = success ? 0 : failedSyncs + 1
+        if success {
+            NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.syncSuccess.rawValue), object: nil)
+        } else if failedSyncs == 2 {
+            NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.syncFailing.rawValue), object: nil)
+            failedSyncs = 0
+        }
+    }
+
     // TODO: Unused for now
     private func updateLocalSessionFromServerMediaProgress() async throws {
         AbsLogger.info(message:"updateLocalSessionFromServerMediaProgress: Checking if local media progress was updated on server")

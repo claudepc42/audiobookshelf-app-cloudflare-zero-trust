@@ -49,6 +49,9 @@ class EndpointResolver {
 
         // Without any network, no answer from the LAN says nothing about the LAN
         var isOnline = true
+        var isCellular = false
+        // Mobile data, a hotspot or Low Data Mode
+        var isMetered = false
         // Goes up with every network change. A check that was running meanwhile says nothing about the new network.
         var network = 0
         // The server and the network on which the LAN address turned out to be somebody else's
@@ -73,7 +76,7 @@ class EndpointResolver {
         monitor.pathUpdateHandler = { [weak self] path in
             // With a VPN (.other) mobile data may well reach the LAN
             let isCellular = path.usesInterfaceType(.cellular) && ![.wifi, .wiredEthernet, .other].contains(where: path.usesInterfaceType)
-            self?.onNetworkChanged(isOnline: path.status == .satisfied, isCellular: isCellular)
+            self?.onNetworkChanged(isOnline: path.status == .satisfied, isCellular: isCellular, isMetered: path.isExpensive || path.isConstrained)
         }
         monitor.start(queue: monitorQueue)
 
@@ -83,6 +86,26 @@ class EndpointResolver {
             guard let self = self, let config = Store.serverConfig, Server(config)?.lan != nil, !self.isUsingLan(config) else { return }
             self.resolve(force: true)
         }
+    }
+
+    // MARK: - Network
+
+    var isOnline: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return state.isOnline
+    }
+
+    var isCellular: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return state.isCellular
+    }
+
+    var isMetered: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return state.isMetered
     }
 
     // MARK: - Current route
@@ -219,9 +242,11 @@ class EndpointResolver {
      * Called for every change of network, also in the background where the web part is asleep. Mobile data can't reach a
      * home LAN, so that switches to the primary address at once without a probe. Anything else is checked again.
      */
-    func onNetworkChanged(isOnline: Bool, isCellular: Bool) {
+    func onNetworkChanged(isOnline: Bool, isCellular: Bool, isMetered: Bool) {
         stateLock.lock()
         state.isOnline = isOnline
+        state.isCellular = isCellular
+        state.isMetered = isMetered
         state.network += 1
         stateLock.unlock()
         guard isOnline else { return }

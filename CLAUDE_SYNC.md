@@ -337,7 +337,7 @@ Different from Kotlin, maybe worth taking over:
 | Server answers a download with an error | saved as the book (6 bytes) | download fails with a message |
 | Another audiobookshelf server on the LAN address | gets the login again after every check (6 times in 3 checks) | not again after its first refusal |
 
-Also run: a second server chosen while the LAN of the first is in use (no login leaks), no Cloudflare cookie on the LAN in any test, a fresh install set up through the screens, 260 downloads of a book with three files in a row, and the tests of 2026-12-27 and of this morning again with the same results. One is not repeated yet: playing against a server whose logins run out every 30 seconds.
+Also run: a second server chosen while the LAN of the first is in use (no login leaks), no Cloudflare cookie on the LAN in any test, a fresh install set up through the screens, 260 downloads of a book with three files in a row, and the tests of 2026-12-27 and of this morning again with the same results. One was not repeated: playing against a server whose logins run out every 30 seconds. Done on 2026-12-29.
 
 **Only read, not run:** a real change from Wi-Fi to mobile data (the Simulator uses the network of the Mac, so a test build told the app about it), the permission for the local network, what the cellular settings do on mobile data, the real Cloudflare, a real iPhone.
 
@@ -353,6 +353,74 @@ Also run: a second server chosen while the LAN of the first is in use (no login 
 - From this morning: `ENDED`, Pause while a book is loading, phone calls, every 15 seconds on cellular.
 
 **Next 3 steps:** the rest of the playback list (`ENDED`, Pause while loading, phone calls, lock screen cover), the rest of the downloads (row 10), then the NanoHive and theme checks when the framework is on GitHub.
+
+### 2026-12-29: your login check, and the rest of the playback list
+
+Same tools as on 2026-12-27. Pushed: `578f9cc5` and `a0b714db` (home network and downloads of 2026-12-28), `54eee15b` (merge of `545f56ba`). After this commit `17889952` is merged too (Android only, not run here).
+
+**Your three Cloudflare login fixes work on the iPhone (run).** The stand-in now redirects to a login page on another host, like Cloudflare Access does. `res.url` is the address after all redirects, as you expected.
+
+| Situation | Before | After |
+|---|---|---|
+| 3.0.1 without NanoHive, valid session | false login window | none |
+| App start with an expired session | 2 login windows | 1 |
+| Answer from before the login arrives after it | 2 login windows | 1 |
+| Login window closed by the user | stays closed | stays closed |
+| Lock set with an expired session (NanoHive stand-in) | no window, nothing saved | 1 window, saved |
+| Server defaults with an expired session | "Saved.", nothing saved | 1 window, saved, locks kept |
+| Settings file can't be read during a save | lock lost | "Could not save.", nothing lost |
+| Two locks quickly after each other | the first one lost | both saved |
+
+The false window only shows when the web view has no login cookies of the server. A cookie from its own web page makes 3.0.1 answer 404 instead of redirecting.
+
+One more thing about 3.0.1 without NanoHive: a POST to `/_nh/api/ratings` gets no answer at all (run, none within 12 s). With `nhServerMode` on `show`, a rating shows "…" until the request times out, 10 minutes by Capacitor's default (read only).
+
+**Playback, iOS files only except one:** `AudioPlayer.swift`, `PlayerHandler.swift`, `PlayerProgress.swift`, `AbsAudioPlayer.swift`, `ApiClient.swift`, `EndpointResolver.swift`, `NowPlayingInfo.swift`, `PlayerEvents.swift`, `Store.swift`.
+
+- **Shared file:** `components/app/AudioPlayerContainer.vue`, a small watcher that only acts on iOS: a bookmark goes to the book that native code has started. Run on the Android emulator too (debug build): play, switch books and set a bookmark as before, and the watcher does nothing there.
+- **Pause and Play while a book is loading** count now. Before, Pause was ignored and the book started anyway.
+- **Phone calls** and everything else that takes the audio count as a pause, like `onIsPlayingChanged` in `PlayerListener.kt`. It goes on after the call only if it was playing before. The same when headphones or Bluetooth are gone, or when iOS stops the sound without a word.
+- **`ENDED` is reported,** so `checkAutoplayNext` works. In the background iOS puts the web part to sleep (from bug reports, the Simulator doesn't do that), so it could start the next book when the phone is unlocked hours later. That's why it isn't told then, and native code finds the next book by the same rules (`getNextInSeries` in `ApiClient.swift`). If you change `checkAutoplayNext`, that one needs the same change.
+- **The sleep timer goes on with the next book,** like on Android, with the time that is left. One for the end of the last chapter ends there, and no other book starts.
+- **Lock screen cover:** loaded with the custom headers, like `CoverLoadHelper.kt`.
+- **Saves** go out every 60 seconds on metered networks, and not at all without a connection. The player shows when they keep failing (`onProgressSyncFailing`, was never sent on iOS).
+- **A closed player closes its session on the server** (`closePlaybackSession`). Before, it stayed open there.
+- **A login at Cloudflare that is renewed while a stream plays** is used for the next files (P6-15).
+
+**Run on the Simulator, before and after:**
+
+| Situation | Before | After |
+|---|---|---|
+| Pause while loading | starts anyway | stays paused |
+| Play while loading a book that was opened paused | ignored | starts when ready |
+| Play while it is playing | jumps back 8 s | nothing changes |
+| Phone call of 20 s, 19 s of sound | 39 s counted | 19 s counted |
+| Call after which iOS doesn't ask to go on, first Play on the lock screen | does nothing | plays |
+| iOS stops the sound by itself for 20 s, 10 s of sound | 36 s counted | 10 s counted |
+| Book 1 of a series ends, app in front | silence | book 2 plays |
+| The same in the background | silence | book 2 plays |
+| Phone locked right after the end, web part blocked for 20 s | not measured | book 2 plays, started once |
+| Next book not downloaded, mobile data on "ask" | not measured | silence, it can't be asked |
+| Lock screen cover behind Cloudflare | none | shown |
+| 130 s on a metered network | 8 saves | 2 saves, all 130 s counted |
+| Server gone for 40 s | nothing shown | "saves fail", gone again after the next save |
+| Player closed | session stays open on the server | closed |
+| Cloudflare login renewed while one long file streams | 7 s of silence, once the player closed | 1 s of silence |
+
+Also run: Pause right after Play, jumps right after Play, buttons on the lock screen (pressed through the system's media service), Play at the end of a book, the app without any connection. The tests of 2026-12-27 and 2026-12-28 again, except the 260 downloads. After that only a compiler warning was fixed, and the tests that use that spot were repeated. And, on the merged version without the playback changes, the one against a server whose logins run out every 30 seconds: 136 s played, 135 s counted, no login refused.
+
+**Only read, not run:** a real phone call (the Simulator has none and doesn't pass interruptions between apps, so a test build got the notices of iOS), a locked iPhone, Bluetooth, real mobile data, the real Cloudflare, a real iPhone.
+
+**For the Windows side:**
+1. Android has the mix-up that the watcher in `AudioPlayerContainer.vue` avoids: when a book is started from the car while another one was opened in the app, `serverLibraryItemId` keeps the old one, and a new bookmark goes to the wrong book (read only). Without the iOS check the watcher would cover Android too.
+2. A sleep timer for the end of the last chapter and "autoplay next": Android sends `ENDED` there too, so the next book starts (read only).
+3. From 2026-12-28: `ConnectionIndicator.vue:140` can let iOS through.
+
+**Open on iOS:**
+- A stream that was started on the road stays on the primary address after coming home, until the next one. Same on Android.
+- Downloads: files that wait in the queue or finish while the app is closed are lost, there is no retry, and a download that ends after a switch to another server is saved under that one (read only).
+
+**Next 3 steps:** the rest of the downloads (row 10, with `17889952` in mind), then the NanoHive and theme checks when the framework is on GitHub, then the label with the spinner in the login window (row 7).
 
 ---
 
@@ -818,7 +886,7 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 | 1 | Plugin registration (CF + widget) | n/a | Done, run on the Simulator 2026-12-27 (P6-01, with P6-13) |
 | 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Done, run on the Simulator 2026-12-28. The icon needs one shared line, see that entry |
 | 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Done, run on the Simulator 2026-12-28 |
-| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done, downloads too since 2026-12-28 (P6-11) |
+| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done, downloads too since 2026-12-28 (P6-11), lock screen cover since 2026-12-29 |
 | 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Done, run on the Simulator 2026-12-27 |
 | 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Done, run on the Simulator 2026-12-28 (P6-07) |
 | 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
@@ -826,10 +894,12 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 | 9 | Session History: capped, one writer, only sent while open | `MediaEventManager.kt` | Sends full history every 15 s (P6-24) |
 | 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Partly, 2026-12-28: error replies not saved, never-on-cellular, moves off the LAN. Missing: discard a failed book's files, temp folders, retry, surviving a restart |
 | 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` | Sources only, no target (P6-20) |
-| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Missing: every 15 s on any network (read only) |
+| 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-29 (every 60 s) |
 | 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue`, `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-28 |
 | 14 | Log redaction and volume | `AbsLogger.kt` | Check `Logger.swift` (P6-17 timestamp units) |
 | 15 | Cast / Android Auto | Android only | Not applicable |
+| 16 | Autoplay next in series, sleep timer goes on with the next book | `AudioPlayer.vue` (`checkAutoplayNext`), `SleepTimerManager.kt` | Done, run on the Simulator 2026-12-29. In the background native code does it |
+| 17 | Phone calls and lost headphones count as a pause; closing the player closes the session on the server | `PlayerListener.kt`, `PlayerNotificationService.kt` | Done, run on the Simulator 2026-12-29 with simulated calls |
 
 #### H. Open questions for the user (ask early, do not block on them)
 

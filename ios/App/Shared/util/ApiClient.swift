@@ -32,12 +32,17 @@ class ApiClient {
         return headers
     }
 
+    /// Loads a picture. Without the custom headers Cloudflare answers with its login page instead, see CoverLoadHelper.kt.
     public static func getData(from url: URL, completion: @escaping (UIImage?) -> Void) {
-        URLSession.shared.dataTask(with: url, completionHandler: {(data, response, error) in
-            if let data = data {
-                completion(UIImage(data:data))
-            }
-        }).resume()
+        var request = URLRequest(url: url)
+        if let customHeaders = Store.customHeaders, Store.requestTargetIsPrimaryServer(url.absoluteString) {
+            // Without this URLSession can override or drop a Cookie header that was set by hand
+            request.httpShouldHandleCookies = false
+            for (key, value) in customHeaders { request.setValue(value, forHTTPHeaderField: key) }
+        }
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            completion(data.flatMap { UIImage(data: $0) })
+        }.resume()
     }
     
     public static func postResource<T: Decodable>(endpoint: String, parameters: [String: Any], decodable: T.Type = T.self, callback: ((_ param: T) -> Void)?) {
@@ -629,6 +634,11 @@ class ApiClient {
         }
     }
     
+    /// Tells the server that a stream is over. Otherwise it keeps the session open, and goes on making a transcode.
+    public static func closePlaybackSession(_ sessionId: String) {
+        postResourceWithTokenRefresh(endpoint: "api/session/\(sessionId)/close", parameters: [String: String]()) { (_: Bool) in }
+    }
+
     public static func reportLocalPlaybackProgress(_ session: PlaybackSession) async -> Bool {
         return await withCheckedContinuation { continuation in
             let payload = PartialPlaybackSessionSyncPayload(from: session, includeDeviceInfo: true)
@@ -766,6 +776,76 @@ class ApiClient {
         }
     }
     
+    // MARK: - Next book in a series
+
+    private struct SeriesOfItem: Decodable {
+        let id: String
+        // Like parseFloat() in AudioPlayer.vue: "2.5" and "2 of 3" have a number, "" and "prequel" don't
+        let number: Double?
+
+        private enum CodingKeys: String, CodingKey { case id, sequence }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            number = (try? values.decode(String.self, forKey: .sequence)).flatMap { Scanner(string: $0).scanDouble() }
+        }
+    }
+
+    private struct ItemInSeries: Decodable {
+        let id: String
+        let libraryId: String?
+        let series: SeriesOfItem?
+        let hasAudio: Bool
+
+        private enum CodingKeys: String, CodingKey { case id, libraryId, media }
+        private enum MediaKeys: String, CodingKey { case metadata, numTracks }
+        private enum MetadataKeys: String, CodingKey { case series }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            libraryId = try? values.decode(String.self, forKey: .libraryId)
+            let media = try values.nestedContainer(keyedBy: MediaKeys.self, forKey: .media)
+            hasAudio = ((try? media.decode(Int.self, forKey: .numTracks)) ?? 0) > 0
+            let metadata = try media.nestedContainer(keyedBy: MetadataKeys.self, forKey: .metadata)
+            // All its series for a single item, only the one that was asked for in a list
+            series = (try? metadata.decode([SeriesOfItem].self, forKey: .series))?.first ?? (try? metadata.decode(SeriesOfItem.self, forKey: .series))
+        }
+    }
+
+    private struct ItemList: Decodable {
+        let results: [ItemInSeries]
+    }
+
+    private static func getResource<T: Decodable>(_ endpoint: String, as type: T.Type) async -> T? {
+        return await withCheckedContinuation { continuation in
+            getResourceWithTokenRefresh(endpoint: endpoint, decodable: type) { continuation.resume(returning: $0) }
+        }
+    }
+
+    /// The id of the next book of the series that has audio and isn't finished. Port of checkAutoplayNext() in AudioPlayer.vue.
+    public static func getNextInSeries(after libraryItemId: String) async -> String? {
+        guard let item = await getResource("api/items/\(libraryItemId)", as: ItemInSeries.self), let series = item.series, let libraryId = item.libraryId,
+              let seriesFilter = Data(series.id.utf8).base64EncodedString().addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let books = await getResource("api/libraries/\(libraryId)/items?filter=series.\(seriesFilter)&limit=300", as: ItemList.self)?.results else { return nil }
+
+        // Without any numbers the order of the server is the order of the series
+        let numbered = books.filter { $0.series?.number != nil }
+        let ordered = numbered.isEmpty ? books : numbered.sorted { ($0.series?.number ?? 0) < ($1.series?.number ?? 0) }
+
+        var booksAfter = ordered
+        if let index = ordered.firstIndex(where: { $0.id == libraryItemId }) {
+            booksAfter = Array(ordered[(index + 1)...])
+        } else if let number = series.number {
+            booksAfter = ordered.filter { $0.series?.number.map { $0 > number } ?? false }
+        }
+
+        guard let user = await getCurrentUser() else { return nil }
+        let finished = Set(user.mediaProgress.filter { $0.isFinished }.map { $0.libraryItemId })
+        return booksAfter.first { $0.hasAudio && !finished.contains($0.id) }?.id
+    }
+
     public static func getLibraryItemWithProgress(libraryItemId: String, episodeId: String?, callback: @escaping (_ param: LibraryItem?) -> Void) {
         var endpoint = "api/items/\(libraryItemId)?expanded=1&include=progress"
         if episodeId != nil {

@@ -67,6 +67,12 @@ export default {
       return this.$store.state.currentPlaybackSession
     }
   },
+  watch: {
+    // In the background iOS starts the next book of a series by itself. New bookmarks have to go to that one.
+    currentPlaybackSession(session) {
+      if (this.isIos && session?.libraryItemId) this.serverLibraryItemId = session.libraryItemId
+    }
+  },
   methods: {
     // Bookmark/sleep-timer taps on the NanoHive widget can't open these modals
     // directly (RemoteViews has no such capability) — they launch the app via

@@ -24,6 +24,11 @@ enum PlayerStatus: Int {
     case playing = 1
 }
 
+/// Remembers which login at Cloudflare it was made with, because an item can't be asked for the headers it sends
+private class StreamItem: AVPlayerItem {
+    var cookie: String?
+}
+
 class AudioPlayer: NSObject {
     internal let queue = DispatchQueue(label: "ABSAudioPlayerQueue")
 
@@ -34,6 +39,15 @@ class AudioPlayer: NSObject {
     private var silentSince: Date?
     // Where playback is going, until the player is there. Meanwhile it reports the old place or the start of a track.
     private var seekTarget: Double?
+    // Set from Play until the player has reached the place to start from. A pause in between has to stop that.
+    private var isStarting = false
+    // Set while something else has the audio, like a phone call, if it should go on after that
+    private var isInterrupted = false
+    private var hasEnded = false
+    // Only with the app in front, see handlePlayedToEnd()
+    private var tellsWebPartAboutEnd = false
+    // Set from the end until another book starts, if one should
+    private(set) var isWaitingForNext = false
     internal var rateManager: AudioPlayerRateManager
     
     private var playerContext = 0
@@ -144,13 +158,15 @@ class AudioPlayer: NSObject {
         // PlayerHandler.resetPlayer(firing:), already performs its own sync + history
         // event using a frozen pre-destroy snapshot, so a second full pause() here would
         // only fire a redundant, wasted sync.
-        self.pauseAudioOnly()
+        self.pauseAudioOnly(keepsAudioSession: self.isWaitingForNext)
         self.audioPlayer.replaceCurrentItem(with: nil)
         
-        do {
-            try AVAudioSession.sharedInstance().setActive(false)
-        } catch {
-            AbsLogger.error(message: "Failed to set AVAudioSession inactive", error: error)
+        if !self.isWaitingForNext {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false)
+            } catch {
+                AbsLogger.error(message: "Failed to set AVAudioSession inactive", error: error)
+            }
         }
         
         self.removeAudioSessionNotifications()
@@ -360,7 +376,20 @@ class AudioPlayer: NSObject {
                     self.listeningSince = self.audibleSince
                     self.silentSince = nil
                 }
+            } else if player.timeControlStatus == .paused {
+                self?.followSystemPause()
             }
+        }
+    }
+
+    /// iOS can stop the sound without a word, or not let it start during a phone call. Then it is paused for the app too,
+    /// otherwise the time would count as listening and the next Play would be taken for a Pause.
+    private func followSystemPause() {
+        // A change of tracks looks the same, but only for a moment
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self = self, self.isPlaying(), self.audioPlayer.timeControlStatus == .paused, self.audioPlayer.currentItem?.status == .readyToPlay else { return }
+            AbsLogger.info(message: "PAUSE: The system has stopped playback")
+            self.pause()
         }
     }
 
@@ -370,10 +399,13 @@ class AudioPlayer: NSObject {
         return session
     }
 
-    /// True if this track comes from an address that is no longer in use: the LAN address, away from home
+    /// True if this track comes from an address that is no longer in use: the LAN address, away from home. Or if it still uses
+    /// a login at Cloudflare that was renewed. Android's player reads the headers again for every request.
     private func isLeftBehind(_ playerItem: AVPlayerItem) -> Bool {
         guard let url = (playerItem.asset as? AVURLAsset)?.url, !url.isFileURL else { return false }
-        return EndpointResolver.shared.isLeftBehind(Store.serverConfig, url: url.absoluteString)
+        if EndpointResolver.shared.isLeftBehind(Store.serverConfig, url: url.absoluteString) { return true }
+        guard let cookie = (playerItem as? StreamItem)?.cookie else { return false }
+        return cookie != Store.customHeaders?["Cookie"]
     }
 
     /// Streaming counts for the icons in the top bar like every other native request, as long as there is more to load
@@ -431,7 +463,7 @@ class AudioPlayer: NSObject {
         case .refused:
             // On the LAN address that is reason enough to go to the primary one, like on Android
             if isFromLan { EndpointResolver.shared.markUnhealthyAndFallback(Store.serverConfig) }
-            return isFromLan
+            return isFromLan || self.isLeftBehind(playerItem)
         case .unplayable:
             return false
         }
@@ -441,7 +473,7 @@ class AudioPlayer: NSObject {
     private var isStuck: Bool {
         guard !self.isOver, self.getStreamingSession() != nil else { return false }
         if self.isPlaying() && self.audioPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate { return true }
-        if self.isInitialized() && self.playWhenReady { return true }
+        if self.isStarting || (self.isInitialized() && self.playWhenReady) { return true }
         let hasTrack = self.audioPlayer.currentItem.map { $0.status != .failed } ?? false
         return !hasTrack && (self.isPlaying() || !self.isInitialized())
     }
@@ -582,6 +614,10 @@ class AudioPlayer: NSObject {
         if playsOn { return }
 
         self.currentTrackIndex = track
+        if self.isStarting {
+            self.isStarting = false
+            self.playWhenReady = true
+        }
         // One that has yet to start does that when the track is ready
         if self.isInitialized() && !self.playWhenReady {
             self.seek(currentTime, from: "watchStream")
@@ -595,7 +631,16 @@ class AudioPlayer: NSObject {
 
     // MARK: - Methods
     public func play(allowSeekBack: Bool = false, isInitializing: Bool = false) {
-        guard self.isInitialized() || isInitializing else { return }
+        self.isInterrupted = false
+        guard self.isInitialized() || isInitializing else {
+            // Still loading, it starts when it is ready
+            self.playWhenReady = true
+            return
+        }
+        // Already playing. Going on from the last save would jump back up to 15 seconds.
+        guard !self.isPlaying() || self.audioPlayer.rate == 0 else { return }
+        // At the end there is nothing to play until the user jumps back
+        guard !self.hasEnded else { return }
         guard let session = self.getPlaybackSession() else {
             NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.failed.rawValue), object: nil)
             return
@@ -624,6 +669,7 @@ class AudioPlayer: NSObject {
         let currentTrackStartOffset = session.audioTracks[self.currentTrackIndex].startOffset ?? 0.0
         let seekTime = currentTime - currentTrackStartOffset
         self.seekTarget = currentTime
+        self.isStarting = true
         
         DispatchQueue.runOnMainQueue {
             self.audioPlayer.seek(to: CMTime(seconds: seekTime, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] completed in
@@ -632,18 +678,24 @@ class AudioPlayer: NSObject {
                 self?.resumePlayback()
             }
         }
+        self.watchStream()
     }
     
+    /// The player is where it should start from
     private func resumePlayback() {
+        guard self.isStarting else { return }
         AbsLogger.info(message:"PLAY: Resuming playback")
         
         self.markAudioSessionAs(active: true)
         DispatchQueue.runOnMainQueue {
+            guard self.isStarting else { return }
+            self.isStarting = false
             self.audioPlayer.play()
             self.rateManager.handlePlayEvent()
             self.status = .playing
             if self.listeningSince == nil { self.listeningSince = Date() }
         }
+        self.followSystemPause()
 
         // Update the progress
         self.updateNowPlaying()
@@ -656,7 +708,9 @@ class AudioPlayer: NSObject {
     /// without the sync-and-record-a-history-event flow pause() also does. Used by
     /// PlayerHandler.stopPlayback(), which needs audio to stop immediately but performs
     /// its own sync + Stop event separately — see stopPlayback()'s comment for why.
-    func pauseAudioOnly() {
+    /// - Parameter keepsAudioSession: While something else has the audio, iOS only says when that is over if the session stays
+    func pauseAudioOnly(keepsAudioSession: Bool = false) {
+        self.isStarting = false
         guard self.isInitialized() else { return }
         DispatchQueue.runOnMainQueue {
             // First, so that the timer sees it when it fires because of the pause
@@ -665,7 +719,7 @@ class AudioPlayer: NSObject {
             self.silentSince = nil
             self.audioPlayer.pause()
         }
-        self.markAudioSessionAs(active: false)
+        if !keepsAudioSession { self.markAudioSessionAs(active: false) }
         updateNowPlaying()
     }
 
@@ -690,16 +744,20 @@ class AudioPlayer: NSObject {
         return PlayerProgress.shared.save(session, currentTime: currentTime, listeningSince: listeningSince)
     }
 
-    public func pause() {
-        guard self.isInitialized() else { return }
+    public func pause(keepsAudioSession: Bool = false) {
+        // Also while it is loading: then it doesn't start. When it was just seeking for that, it is ready to be played later.
+        if self.isStarting && !self.isInitialized() { self.status = .paused }
         self.playWhenReady = false
+        self.isStarting = false
+        self.isInterrupted = false
+        guard self.isInitialized() else { return }
 
         // Both are reset by pauseAudioOnly()
         let wasPlaying = self.isPlaying()
         let listeningSince = self.unsavedListeningSince
 
         AbsLogger.info(message:"PAUSE: Pausing playback")
-        self.pauseAudioOnly()
+        self.pauseAudioOnly(keepsAudioSession: keepsAudioSession)
         guard wasPlaying else { return }
 
         // Matches MediaProgressSyncer.kt's pause(): syncs first, then fires "Pause" carrying
@@ -777,6 +835,8 @@ class AudioPlayer: NSObject {
         guard let playbackSession = self.getPlaybackSession() else { return }
         let to = min(max(to, 0), playbackSession.totalDuration)
 
+        self.hasEnded = false
+        self.isWaitingForNext = false
         self.seekTarget = to
         // play() starts from here, even when it is called before the player has finished seeking
         try? playbackSession.update {
@@ -793,6 +853,12 @@ class AudioPlayer: NSObject {
 
         let indexOfSeek = getItemIndexForTime(time: to)
         AbsLogger.info(message:"SEEK: Seek to index \(indexOfSeek) | Current index \(self.currentTrackIndex)")
+
+        // Right after Play: another track starts when it is ready, the current one when this seek is done
+        if self.isStarting && (self.audioPlayer.currentItem == nil || self.currentTrackIndex != indexOfSeek) {
+            self.isStarting = false
+            self.playWhenReady = true
+        }
 
         // The timer only saves while playing
         if !self.isPlaying() && from != "queueItemStatusObserver" && from != "watchStream" {
@@ -870,6 +936,7 @@ class AudioPlayer: NSObject {
                     }
                     guard let self = self else { return }
                     
+                    self.resumePlayback()
                     self.updateNowPlaying()
                 }
             }
@@ -915,13 +982,18 @@ class AudioPlayer: NSObject {
     public func isPlaying() -> Bool {
         return self.status == .playing
     }
+
+    /// Also true while it is loading or seeking after Play
+    var isPlayingOrStarting: Bool {
+        return self.isPlaying() || self.isStarting || self.playWhenReady
+    }
     
     public func getPlayerState() -> PlayerState {
         switch status {
         case .uninitialized:
             return PlayerState.buffering
         case .paused, .playing:
-            return PlayerState.ready
+            return self.hasEnded && self.tellsWebPartAboutEnd ? PlayerState.ended : PlayerState.ready
         }
     }
 
@@ -968,7 +1040,8 @@ class AudioPlayer: NSObject {
         }
 
         guard let playerAsset = createAsset(itemId: playbackSession.libraryItemId!, track: track, ino: audioFileIno, address: address) else { return nil }
-        let playerItem = AVPlayerItem(asset: playerAsset)
+        let playerItem = StreamItem(asset: playerAsset)
+        if requestHostMatchesServer(address) { playerItem.cookie = Store.customHeaders?["Cookie"] }
         if (playbackSession.playMethod == PlayMethod.transcode.rawValue) {
             playerItem.preferredForwardBufferDuration = 50
         }
@@ -1044,19 +1117,27 @@ class AudioPlayer: NSObject {
                 return
         }
         
-        // When interruption is from the app suspending then don't resume playback
-        if #available(iOS 14.5, *) {
-            let reasonValue = userInfo[AVAudioSessionInterruptionReasonKey] as? UInt ?? 0
-            let reason = AVAudioSession.InterruptionReason(rawValue: reasonValue)
-            if (reason == .appWasSuspended) {
-                AbsLogger.info(message:"AVAudioSession was suspended")
-                return
-            }
-        }
-        
         switch type {
+            case .began:
+                // A phone call, Siri, another app: iOS has stopped the sound already. Like on Android that counts as a pause,
+                // otherwise the time until it is over would count as listening.
+                let goesOn = self.isPlayingOrStarting
+                self.pause(keepsAudioSession: true)
+
+                // When interruption is from the app suspending then don't resume playback
+                if #available(iOS 14.5, *) {
+                    let reasonValue = userInfo[AVAudioSessionInterruptionReasonKey] as? UInt ?? 0
+                    let reason = AVAudioSession.InterruptionReason(rawValue: reasonValue)
+                    if (reason == .appWasSuspended) {
+                        AbsLogger.info(message:"AVAudioSession was suspended")
+                        return
+                    }
+                }
+                self.isInterrupted = goesOn
             case .ended:
-                guard let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
+                // Not when it was paused before the call, or during it
+                guard self.isInterrupted, let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
+                self.isInterrupted = false
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
                 if options.contains(.shouldResume) {
                     self.play(allowSeekBack: true)
@@ -1073,21 +1154,9 @@ class AudioPlayer: NSObject {
         }
         
         switch reason {
-        case .newDeviceAvailable: // New device found.
-            let session = AVAudioSession.sharedInstance()
-            let headphonesConnected = hasHeadphones(in: session.currentRoute)
-            if headphonesConnected {
-                // We should just let things be, as it's okay to go from speaker to headphones
-            }
-        case .oldDeviceUnavailable: // Old device removed.
-            if let previousRoute = userInfo[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription {
-                let headphonesWereConnected = hasHeadphones(in: previousRoute)
-                if headphonesWereConnected {
-                    // Removing headphones we should pause instead of keeping on playing
-                    self.pause()
-                }
-            }
-        
+        case .oldDeviceUnavailable:
+            // Headphones, a Bluetooth speaker or the car are gone. iOS has stopped the sound.
+            self.pause()
         default: ()
         }
     }
@@ -1099,14 +1168,27 @@ class AudioPlayer: NSObject {
         if let session = self.getPlaybackSession() {
             try? session.update { session.currentTime = session.totalDuration }
         }
-        self.pause()
+        DispatchQueue.runOnMainQueue {
+            self.hasEnded = true
+            // A sleep timer for the end of the last chapter ends here too, and it may have paused already
+            let isSleepTime = !self.isPlaying() || self.sleepTimeChapterStopAt != nil
+            // With the app in front the web part starts the next book of the series, see checkAutoplayNext() in AudioPlayer.vue.
+            // In the background it is asleep, and would do that when the phone is unlocked in the morning. So it isn't told
+            // then, and native code does it, see playNextInSeries() in AbsAudioPlayer.swift.
+            let isInBackground = UIApplication.shared.applicationState == .background
+            self.tellsWebPartAboutEnd = !isSleepTime && !isInBackground
+            self.isWaitingForNext = !isSleepTime && Store.playsNextInSeries
+            self.pause(keepsAudioSession: self.isWaitingForNext)
+            guard self.isWaitingForNext else { return }
+            PlayerHandler.waitForNext()
+            if isInBackground { NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.nextWanted.rawValue), object: nil) }
+        }
     }
 
-    private func hasHeadphones(in routeDescription: AVAudioSessionRouteDescription) -> Bool {
-        // Filter the outputs to only those with a port type of headphones.
-        return !routeDescription.outputs.filter({$0.portType == .headphones}).isEmpty
+    func stopWaitingForNext() {
+        self.isWaitingForNext = false
     }
-    
+
     // MARK: - Now playing
     func setupRemoteTransportControls() {
         DispatchQueue.runOnMainQueue {
@@ -1133,7 +1215,7 @@ class AudioPlayer: NSObject {
         commandCenter.pauseCommand.removeTarget(nil)
         commandCenter.pauseCommand.addTarget { [weak self] event in
             guard let strongSelf = self else { return .commandFailed }
-            if strongSelf.isPlaying() {
+            if strongSelf.isPlayingOrStarting {
                 strongSelf.pause()
             } else {
                 strongSelf.play(allowSeekBack: true)
@@ -1260,7 +1342,7 @@ class AudioPlayer: NSObject {
                      return
                    }
                    AbsLogger.info(message:"Player ended or next item is nil, marking ended")
-                   self.markAudioSessionAs(active: false)
+                   if !self.isWaitingForNext { self.markAudioSessionAs(active: false) }
                 }
             }
         } else {

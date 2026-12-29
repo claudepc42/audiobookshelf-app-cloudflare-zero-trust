@@ -73,6 +73,14 @@ class Store {
         }
     }
     
+    /// "Autoplay next in series" from the NanoHive settings page. The web part saves those per user, see plugins/localStore.js.
+    public static var playsNextInSeries: Bool {
+        let defaults = UserDefaults.standard
+        guard let saved = defaults.string(forKey: "CapacitorStorage.nhSettings:\(serverConfig?.userId ?? "")") ?? defaults.string(forKey: "CapacitorStorage.nhSettings"),
+              let settings = try? JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any] else { return false }
+        return settings["autoplaySeries"] as? Bool ?? false
+    }
+
     /**
      * Check if the currently connected server version is >= compareVersion
      * Abs server only uses major.minor.patch
