@@ -596,18 +596,37 @@ export default {
     // NH source: lock toggle handler (enhancements.js:1693-1703) — persists
     // over whatever's already saved server-side, sanitizes string values the
     // same way NH's own putServerConfig() does (strips < and >).
-    async setLock(key, val) {
-      const cfg = { ...(this.$store.state.nhServerConfig || {}) }
-      if (val) cfg[key] = true
-      else delete cfg[key]
-      await this.putServerConfig(cfg)
-      this.$store.commit('setNhServerConfig', cfg)
+    setLock(key, val) {
+      // One after the other: each save writes the whole file, so two quick taps would undo each other
+      this._lockSave = (this._lockSave || Promise.resolve()).then(() => this.saveLock(key, val))
+    },
+    async saveLock(key, val) {
+      this.srvStatus = ''
+      try {
+        const cfg = await this.readServerConfig()
+        if (val) cfg[key] = true
+        else delete cfg[key]
+        await this.putServerConfig(cfg)
+        this.$store.commit('setNhServerConfig', cfg)
+      } catch (e) {
+        this.srvStatus = this.$strings.MessageNhCouldNotSave
+      }
+    },
+    // What the server has right now. A save writes the whole file, so anything missing here (locks, other
+    // values) gets erased there: a failed read has to stop the save. Only a 404 means nothing was saved yet.
+    async readServerConfig() {
+      const cfg = await this.$nativeHttp.get('/_nh/server-config.json').catch((e) => {
+        if (e?.status === 404) return {}
+        throw e
+      })
+      if (cfg && typeof cfg !== 'object') throw new Error('Unexpected answer')
+      return { ...cfg }
     },
     async saveServerDefaults() {
       this.srvSaving = true
       this.srvStatus = ''
       try {
-        const existing = (await this.$nativeHttp.get('/_nh/server-config.json').catch(() => ({}))) || {}
+        const existing = await this.readServerConfig()
         // The user's own values, not what an admin lock is forcing in memory
         const pushed = { ...this.settings, ...this.$store.state.nhLockedOriginals }
         // Never leak per-device/session-only or personal state into the shared server default:

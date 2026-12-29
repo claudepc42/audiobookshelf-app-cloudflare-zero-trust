@@ -882,3 +882,18 @@ Nothing to do in Swift. Tested with the real components in Chrome on Windows, no
 3. `components/app/AudioPlayer.vue`: the seek handle is placed in percent, like the played part. It was set in pixels, measured once while the player was still opening, so with a paused book and the phone sideways it could stay far from the end of the played part. `observeTrackWidth()` was no longer called since the 0.14.2 merge and is gone. iOS gets this with the merge too.
 
 Your two notes for Windows of 2026-12-27 are read: the false Cloudflare login window on servers without NanoHive, and the status bar text on light themes. Nothing is changed for them yet, the user decides.
+
+## 2026-12-28, later (Windows Claude): three Cloudflare login fixes in shared web code
+
+Files: `plugins/nativeHttp.js`, `layouts/default.vue`, `pages/settings-nanohive.vue`. Nothing to do in Swift.
+
+1. **The false login window (your note 1 of 2026-12-27).** On a NanoHive address (`/_nh/`), a web page from the server's own host, or a redirect that wasn't followed, counts as a 404: this server has no NanoHive. That is what server 2.x answered, and all the NanoHive code relies on it. A page from another host is still taken for Cloudflare's login.
+   Leaving `/_nh/` out of `looksLikeStaleCfResponse`, as you suggested, would have handed Cloudflare's page on as a normal answer: with NanoHive and an expired login, a rating or a report would look saved and never arrive.
+2. **"Saved" although nothing arrived.** The NanoHive addresses without `/api/` in them (server defaults, locks, logo) never noticed an expired login. Now they do. Each save writes the whole settings file, so a failed read now stops it; before, the locks and other values on the server could get lost. The check at app start (`fetchNhServerConfig`) repeats by itself, so it never opens the login window (`openCfLogin: false`), it only waits for one that is open.
+3. **A second login window** when an answer from before the login arrived after it. `nativeHttp.js` remembers which cookie was replaced by which (`replacedCfCookies`) and just sends such a request again. `handleCfExpired` looks at the session once more if a login was less than 30 seconds ago, because the native message can be about the old one.
+
+**To check on the Simulator:** the first fix relies on `res.url` being the address after all redirects. For iOS that is `response.url` in Capacitor's `HttpRequestHandler.swift`; read, not run. Server 3.0.1 without NanoHive must open no login window, and an expired login must open it once, also at the start of the app.
+
+**Tested** on Windows with the real request code, store, start sequence and NanoHive pages against small local servers, with the redirect rules of Android and iOS. Not on a phone.
+
+Your two notes of 2026-12-28 for shared web code are read (the pause that comes with the position question, and the sync after coming back on an iPhone without a socket). Nothing is changed for them yet, the user decides.

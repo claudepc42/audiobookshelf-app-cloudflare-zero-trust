@@ -28,6 +28,15 @@ export default function ({ store, $db, $socket }, inject) {
   // One CF probe / login screen at a time per server address: a burst of requests hitting a stale
   // CF session shares the same check instead of each opening its own login screen
   const cfRefreshPromises = new Map()
+  // CF cookies that a login has replaced since the app started, old -> new. A request sent before that login, or a
+  // copy of the connection from before it, still carries the old one, which says nothing about the session now.
+  const replacedCfCookies = new Map()
+  const withLatestCfCookie = (headers) => {
+    let cookie = headers?.Cookie
+    while (replacedCfCookies.has(cookie)) cookie = replacedCfCookies.get(cookie)
+    return cookie === headers?.Cookie ? headers : { ...headers, Cookie: cookie }
+  }
+  let lastCfLoginAt = 0
 
   // After a cold start the user and token come from the local cache (see plugins/init.client.js)
   // and attemptConnection() has not confirmed them yet. Every request sent in the meantime would
@@ -76,6 +85,9 @@ export default function ({ store, $db, $socket }, inject) {
     return err
   }
 
+  // An HTML document, not just any reply that isn't JSON
+  const isWebPage = (data) => typeof data === 'string' && /^\s*<(!doctype|html)/i.test(data)
+
   // Shown when the server can't be reached and a saved copy is on screen; once a minute at most
   let savedCopyNoticeAt = 0
   const pageCache = createResponseCache({
@@ -115,11 +127,28 @@ export default function ({ store, $db, $socket }, inject) {
     // in front of the server there's no session to go stale, and ensureCfSession
     // below would immediately no-op anyway, leaving the caller with a false "Cloudflare
     // session expired" for a request that actually succeeded; (2) the body has to
-    // actually look like an HTML document, not just be non-JSON.
+    // actually look like an HTML document, not just be non-JSON. NanoHive's addresses (/_nh/...)
+    // count too: its settings are saved there, and a login page must not pass for "saved".
     looksLikeStaleCfResponse(res, url, serverConnectionConfig) {
       if (!this.isCfConnection(serverConnectionConfig)) return false
-      if (!url.includes('/api/') || typeof res.data !== 'string') return false
-      return /^\s*<(!doctype|html)/i.test(res.data)
+      return (url.includes('/api/') || url.includes('/_nh/')) && isWebPage(res.data)
+    },
+
+    // NanoHive's own addresses (/_nh/...) answer with data, never with a page or a redirect. Audiobookshelf
+    // 3.0 sends every address it doesn't know to its own login page, where 2.x said 404. So a page from the
+    // server itself, or a redirect that wasn't followed (Android doesn't when saving), means there is no
+    // NanoHive on this server. Cloudflare's login page comes from another host, so it is never taken for that:
+    // a rating sent with an expired session still opens the login and is then sent again.
+    isNanoHiveMissing(res, url) {
+      if (!url.includes('/_nh/')) return false
+      if (res.status >= 300 && res.status < 400) return true
+      if (!isWebPage(res.data)) return false
+      try {
+        // res.url is where the reply came from, after any redirects
+        return new URL(res.url).hostname === new URL(url).hostname
+      } catch (e) {
+        return false
+      }
     },
 
     /**
@@ -132,14 +161,21 @@ export default function ({ store, $db, $socket }, inject) {
      *   failed     - the login finished without a cookie
      * Concurrent calls for the same server share one check and at most one login screen.
      * With `assumeStale` the probe is skipped, for when a request already came back as the CF login page.
+     * With `openLogin: false` it only waits for a check or login that is already running.
+     * A `serverConnectionConfig` from before the last login comes back as `refreshed`, without another login.
      * @returns {Promise<{ status: 'ok'|'unknown'|'refreshed'|'cancelled'|'failed', config?: Object }>}
      */
-    ensureCfSession(serverConnectionConfig, { assumeStale = false } = {}) {
+    ensureCfSession(serverConnectionConfig, { assumeStale = false, openLogin = true } = {}) {
       const platform = Capacitor.getPlatform()
       if ((platform !== 'android' && platform !== 'ios') || !this.isCfConnection(serverConnectionConfig)) return Promise.resolve({ status: 'ok' })
       const key = serverConnectionConfig.address
       const inFlight = cfRefreshPromises.get(key)
       if (inFlight) return inFlight
+      // Only if the store has the newer cookie. If the store itself went back to an old one, the login has to open
+      const customHeaders = withLatestCfCookie(serverConnectionConfig.customHeaders)
+      const isOldCopy = customHeaders !== serverConnectionConfig.customHeaders && customHeaders.Cookie === store.state.user.serverConnectionConfig?.customHeaders?.Cookie
+      if (isOldCopy) return Promise.resolve({ status: 'refreshed', config: { ...serverConnectionConfig, customHeaders, isSsoAuth: true } })
+      if (!openLogin) return Promise.resolve({ status: 'unknown' })
       const promise = this.doEnsureCfSession(serverConnectionConfig, assumeStale).finally(() => cfRefreshPromises.delete(key))
       cfRefreshPromises.set(key, promise)
       return promise
@@ -179,10 +215,19 @@ export default function ({ store, $db, $socket }, inject) {
         const finalConfig = savedConfig || updatedConfig
         store.commit('user/setServerConnectionConfig', finalConfig)
         store.commit('setCfSessionExpired', false)
+        lastCfLoginAt = Date.now()
+        const oldCookie = serverConnectionConfig.customHeaders?.Cookie
+        replacedCfCookies.delete(result.cookieHeader)
+        if (oldCookie && oldCookie !== result.cookieHeader) replacedCfCookies.set(oldCookie, result.cookieHeader)
         return { status: 'refreshed', config: finalConfig }
       } catch (e) {
         return { status: 'failed' }
       }
+    },
+
+    // True for a moment after a CF login. A message about an expired session that arrives now can be about the old one
+    isCfLoginFresh() {
+      return Date.now() - lastCfLoginAt < 30000
     },
 
     // Same as ensureCfSession, for callers that only want the updated config: resolves with it when
@@ -196,6 +241,10 @@ export default function ({ store, $db, $socket }, inject) {
       // When authorizing before a config is set, server config gets passed in as an option
       let serverConnectionConfig = options.serverConnectionConfig || store.state.user.serverConnectionConfig
       delete options.serverConnectionConfig
+      // `openCfLogin: false` is for requests the app repeats by itself: they wait for a CF login that is already
+      // open, but never open one, so a login window the user closed doesn't come back
+      const openLogin = options.openCfLogin !== false
+      delete options.openCfLogin
 
       let url = _url
       let headers = {}
@@ -239,6 +288,8 @@ export default function ({ store, $db, $socket }, inject) {
           headers['Authorization'] = `Bearer ${confirmedToken}`
         }
       }
+      // The CF session may have been renewed during the wait as well
+      headers = withLatestCfCookie(headers)
 
       return CapacitorHttp.request({
         method,
@@ -255,7 +306,7 @@ export default function ({ store, $db, $socket }, inject) {
           const currentToken = store.getters['user/getToken']
           if (usedStoreToken && currentToken && storeIsSameServer() && headers['Authorization'] !== `Bearer ${currentToken}`) {
             AbsLogger.info({ tag: 'nativeHttp', message: `request: 401 for "${url}" (${method}) was sent with an older token than the current one — retrying with the current token instead of refreshing again` })
-            return CapacitorHttp.request({ method, url, data, headers: { ...headers, Authorization: `Bearer ${currentToken}` }, ...options }).then((retryRes) => {
+            return CapacitorHttp.request({ method, url, data, headers: { ...withLatestCfCookie(headers), Authorization: `Bearer ${currentToken}` }, ...options }).then((retryRes) => {
               if (retryRes.status >= 400) {
                 throw httpError(retryRes)
               }
@@ -271,10 +322,15 @@ export default function ({ store, $db, $socket }, inject) {
           throw httpError(res)
         }
 
+        if (this.isNanoHiveMissing(res, url)) {
+          console.warn(`[nativeHttp] "${url}" led to the server's own login page: no NanoHive on this server`)
+          throw httpError({ status: 404 })
+        }
+
         if (this.looksLikeStaleCfResponse(res, url, serverConnectionConfig)) {
           console.warn(`[nativeHttp] Non-JSON response for "${url}" — likely a stale CF session, attempting refresh`)
           AbsLogger.error({ tag: 'nativeHttp', message: `request: Non-JSON (HTML) response for "${url}" — likely a stale CF session, attempting WebView refresh` })
-          return this.refreshCfSessionIfStale(serverConnectionConfig, { assumeStale: true }).then((refreshedConfig) => {
+          return this.refreshCfSessionIfStale(serverConnectionConfig, { assumeStale: true, openLogin }).then((refreshedConfig) => {
             if (!refreshedConfig) {
               AbsLogger.error({ tag: 'nativeHttp', message: `request: CF session refresh failed/cancelled for "${url}" — treating as Cloudflare session expired` })
               throw new Error('Cloudflare session expired')
@@ -291,6 +347,7 @@ export default function ({ store, $db, $socket }, inject) {
               if (retryRes.status >= 400) {
                 throw httpError(retryRes)
               }
+              if (this.isNanoHiveMissing(retryRes, url)) throw httpError({ status: 404 })
               if (this.looksLikeStaleCfResponse(retryRes, url, refreshedConfig)) {
                 AbsLogger.error({ tag: 'nativeHttp', message: `request: "${url}" still looks like a CF login page after refresh` })
                 throw new Error('Cloudflare session expired')
@@ -299,6 +356,9 @@ export default function ({ store, $db, $socket }, inject) {
             })
           })
         }
+
+        // A page from some other login in front of the server is an error, never NanoHive's answer
+        if (url.includes('/_nh/') && isWebPage(res.data)) throw new Error('Got a web page instead of an answer')
 
         return res.data
       })
@@ -487,7 +547,7 @@ export default function ({ store, $db, $socket }, inject) {
         url,
         data,
         headers: {
-          ...headers,
+          ...withLatestCfCookie(headers),
           Authorization: `Bearer ${newTokens.accessToken}`
         },
         ...options
