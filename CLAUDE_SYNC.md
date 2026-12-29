@@ -293,6 +293,67 @@ Also run: listening without a connection is kept and sent later, an item without
 
 **Next 3 steps:** LAN routing with `getRouteStatus` and `setServerLocalAddress`, then P6-07 with the transcode position and `ENDED`, then the downloads (P6-11, P6-16).
 
+### 2026-12-28, second part: home network (LAN) switching
+
+Same tools as on 2026-12-27. The first part of today is `56e14391`. `origin/master` (`ca14d819`) is merged as `0511d85e`, and its shared web changes work on the iPhone (run): the seek handle sits at the end of the played part upright and sideways, the last settings rows stay clear of the NanoHive player, and the update section stays hidden.
+
+iOS files only (`EndpointResolver.swift`, `Store.swift`, `ApiClient.swift`, `AbsDatabase.swift`, `Database.swift`, `AppDelegate.swift`, `AudioPlayer.swift`, `PlayerHandler.swift`, `AbsAudioPlayer.swift`, `AbsDownloader.swift`), no shared web files, nothing under `android/`.
+
+**Which address: a port of `EndpointResolver.kt`** (P6-08, and rows 1, 2 and 4 in section 5 of the 2026-12-14 entry). The result belongs to one server and its addresses. It is checked again on every network change, also in the background (`NWPathMonitor`). Mobile data goes to the primary address at once, one missed quick check doesn't leave a working LAN, and checks close together share a result. `getRouteStatus` and `setServerLocalAddress` exist now. A request to the LAN gives up after 10 seconds like OkHttp, before it was 60. The headers are chosen for the URL that the request really goes to, before the address could change in between.
+
+Different from Kotlin, maybe worth taking over:
+- When the LAN address refuses a login that was renewed a moment ago, it is somebody else's server. iOS leaves it alone until the network changes. Android sends it the login again after each new check (read only).
+- After one LAN request without an answer, iOS looks again 30 seconds later. Android stays on the primary address until something else asks for a check (read only).
+- Without any network the route stays as it is.
+- iOS also checks when the app becomes active and the LAN isn't in use: the first check fails while iOS asks for permission to use the local network.
+
+**Streams.** ExoPlayer gives an error when an address stops answering. `AVPlayer` doesn't: at home it loads about 32 MB ahead (half an hour at 128 kbit/s, measured on the Simulator), plays that, and then stays silent and keeps asking the same address. It also skips a next file that failed to load during a short dropout, without a word. So `AudioPlayer.swift` looks after the stream itself. When less than 90 seconds are left, or when it is silent, it replaces the files that won't come by the same ones from the address that answers. A current file that is complete plays to its end, so that change is not audible. Silence no longer counts as listening time.
+
+**Failed playback** is the rest of `handlePlayerPlaybackError` (P6-07). Two things are specific to transcodes: the server starts one at the position it has, so it gets the current one first, and the player skips parts that aren't made yet, so the app waits for the first minute. Without that it started up to three and a half minutes too far.
+
+**Downloads** take the address and the token when they start, not when they are queued, and move to the primary address when the LAN is gone (from the beginning of that file, iOS can't continue it on another address). P6-11 is done, and an error reply is no longer saved as the book (the main part of P6-16). On the way: a book whose last files finished at the same moment crashed the app about once in 40 downloads.
+
+"Never" for streaming and downloading over cellular is enforced by iOS itself now, also for what was started on Wi-Fi.
+
+**Run on the Simulator, before and after,** with server 3.0.1 and local stand-ins for Cloudflare and for the LAN address:
+
+| Situation | Before | After |
+|---|---|---|
+| LAN address changed on the connect screen | "Failed to save LAN address" | saved, used right away |
+| LAN answers after 0.7 to 3 s | given up on | stays in use |
+| LAN stops answering, Play | over 40 s | 10 s, then on the primary address |
+| Leaving home while streaming | plays what is loaded, then silent for good | 0.5 to 1.3 s of silence |
+| The same, shortly before the next file | silent 8 s into it | not audible |
+| The same with a transcode, or in the background | not measured | not audible, 1 s |
+| Away from home, jump to a part that isn't loaded | silent | plays after 0.3 s |
+| Leaving home, no connection at all for a while | silent for good | plays 6 s after it is back |
+| Wi-Fi or the server at home gone for a while | not measured | plays 5 to 6 s after it is back |
+| Short dropout at home in a book with several files | stops at a next file | plays on |
+| LAN goes away between Play and the first sound | starts at a wrong place | starts at the right place after 2 s |
+| File can't be played directly, transcode | at the server's old position | at the right position |
+| The same, and the server refuses the transcode | the app crashes | message, player closes |
+| Server has forgotten the stream (restart) | not measured | goes on as a transcode after 10 to 13 s |
+| Leaving home during a download | never finishes | finishes on the primary address |
+| Server answers a download with an error | saved as the book (6 bytes) | download fails with a message |
+| Another audiobookshelf server on the LAN address | gets the login again after every check (6 times in 3 checks) | not again after its first refusal |
+
+Also run: a second server chosen while the LAN of the first is in use (no login leaks), no Cloudflare cookie on the LAN in any test, a fresh install set up through the screens, 260 downloads of a book with three files in a row, and the tests of 2026-12-27 and of this morning again with the same results. One is not repeated yet: playing against a server whose logins run out every 30 seconds.
+
+**Only read, not run:** a real change from Wi-Fi to mobile data (the Simulator uses the network of the Mac, so a test build told the app about it), the permission for the local network, what the cellular settings do on mobile data, the real Cloudflare, a real iPhone.
+
+**For the Windows side:**
+1. `components/widgets/ConnectionIndicator.vue:140`: `if (this.$platform !== 'android') return` can let iOS through now. Started by hand, the LAN icon and the shield are right on iOS. Left alone because of the theme work.
+2. The transcode fallback on Android may have the same problem: `resumeTime` is set in the app only, while the server starts the transcode at its own saved position. Not tested.
+3. P6-12 and P6-23 are only named in this file. Please add what they are.
+
+**Open on iOS:**
+- A stream that was started on the road stays on the primary address after coming home, until the next one. Same on Android.
+- The cover on the lock screen is loaded without the Cloudflare headers, so it stays empty when Cloudflare protects `/api` (read only). Android has `CoverLoadHelper.kt` for that.
+- Downloads: files that wait in the queue or finish while the app is closed are lost, there is no retry, and a download that ends after a switch to another server is saved under that one (read only).
+- From this morning: `ENDED`, Pause while a book is loading, phone calls, every 15 seconds on cellular.
+
+**Next 3 steps:** the rest of the playback list (`ENDED`, Pause while loading, phone calls, lock screen cover), the rest of the downloads (row 10), then the NanoHive and theme checks when the framework is on GitHub.
+
 ---
 
 ## From Windows Claude
@@ -755,15 +816,15 @@ v13.2 is released (tag `v13.2`, commit `6d320627`). Treat `v13.2` as the Android
 | # | Feature | Android reference | iOS status |
 |---|---|---|---|
 | 1 | Plugin registration (CF + widget) | n/a | Done, run on the Simulator 2026-12-27 (P6-01, with P6-13) |
-| 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Missing |
-| 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Basic resolver only |
-| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done for API/player; downloads missing (P6-11) |
+| 2 | `getRouteStatus`, `setServerLocalAddress` | `AbsDatabase.kt` | Done, run on the Simulator 2026-12-28. The icon needs one shared line, see that entry |
+| 3 | LAN resolver: server-bound route, network callback, retry before leaving LAN | `EndpointResolver.kt`, `DeviceManager.kt` | Done, run on the Simulator 2026-12-28 |
+| 4 | Header scoping to exact primary origin | `ApiHandler.customHeadersFor` | Done, downloads too since 2026-12-28 (P6-11) |
 | 5 | Single-flight refresh, logout only on 401/403, token cleanup | `ApiHandler.kt` | Done, run on the Simulator 2026-12-27 |
-| 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Missing (P6-07 + new) |
+| 6 | Transcode fallback resumes at the player's position; LAN to primary carry-on | `PlayerNotificationService.kt` | Done, run on the Simulator 2026-12-28 (P6-07) |
 | 7 | "Cloudflare authenticating…" label with spinner in the CF login window | `AbsCfZeroTrust.kt` | Missing; add above the WKWebView, remove in `didFinish`/`didFail*` |
 | 8 | App icon choice (default, nanohive, dark, gold, midnight) | `AbsLauncherIcon.kt` | Not started; `setAlternateIconName` + `CFBundleAlternateIcons`, export 1024 px artwork; optional |
 | 9 | Session History: capped, one writer, only sent while open | `MediaEventManager.kt` | Sends full history every 15 s (P6-24) |
-| 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Missing (P6-16) |
+| 10 | Downloads: thread-safe queue, discard failed book, per-download temp folders, error replies not saved, never-on-cellular | `DownloadItemManager.kt` etc. | Partly, 2026-12-28: error replies not saved, never-on-cellular, moves off the LAN. Missing: discard a failed book's files, temp folders, retry, surviving a restart |
 | 11 | NanoHive widget | `NanoHiveMediaPlayerWidget.kt` | Sources only, no target (P6-20) |
 | 12 | Progress sync on metered/cellular networks | `MediaProgressSyncer.kt` | Missing: every 15 s on any network (read only) |
 | 13 | Instant play of downloaded books, position prompt (JS side) | `AudioPlayerContainer.vue`, `MediaProgressSyncer.kt` | Done, run on the Simulator 2026-12-28 |
