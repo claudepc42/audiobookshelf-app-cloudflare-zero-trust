@@ -52,8 +52,10 @@ class PlayerHandler {
         self.player?.getCurrentTime()
     }
     
+    /// True if it is playing, or will be as soon as it is ready
     public static func getPlayWhenReady() -> Bool {
-        self.player?.playWhenReady ?? false
+        guard let player = player else { return false }
+        return player.playWhenReady || player.isPlaying()
     }
     
     public static func setPlaybackSpeed(speed: Float) {
@@ -98,6 +100,12 @@ class PlayerHandler {
         return player.getPlaybackSession()
     }
     
+    /// - Returns: The saved session, for PlayerProgress.send()
+    public static func savePosition() -> PlaybackSession? {
+        guard let player = player else { return nil }
+        return player.savePosition(listeningSince: player.unsavedListeningSince)
+    }
+
     public static func seekForward(amount: Double) {
         guard let player = player else { return }
         guard player.isInitialized() else { return }
@@ -176,7 +184,7 @@ class PlayerHandler {
         guard let currentPlayer = player else { return }
 
         let wasPlaying = currentPlayer.isPlaying()
-        let session = currentPlayer.savePosition(listeningSince: currentPlayer.unsavedListeningSince)
+        let session = savePosition()
 
         currentPlayer.destroy()
         player = nil

@@ -30,6 +30,8 @@ class AudioPlayer: NSObject {
     private var status: PlayerStatus
     // Set while playing, like listeningTimerRunning in MediaProgressSyncer.kt. Listening time counts from here.
     private var listeningSince: Date?
+    // Set while it should be playing but is silent for lack of data. That time doesn't count.
+    private var silentSince: Date?
     // Where playback is going, until the player is there. Meanwhile it reports the old place or the start of a track.
     private var seekTarget: Double?
     internal var rateManager: AudioPlayerRateManager
@@ -49,6 +51,14 @@ class AudioPlayer: NSObject {
     private var queueItemStatusObserver:NSKeyValueObservation?
     
     private var isRebuildingQueue = false
+    private var waitingObserver: NSKeyValueObservation?
+    private var isWatchingStream = false
+    private var isReplacingTracks = false
+    private var lastReplacedAt = Date.distantPast
+    private var lastLoaded: Double?
+    private var isLoadingStalled = false
+    private var hasLoggedNoConnection = false
+    private var isOver = false // Closed, or reported as failed
     
     // Sleep timer values
     internal var sleepTimeChapterStopAt: Double?
@@ -94,37 +104,19 @@ class AudioPlayer: NSObject {
         self.setupAudioSessionNotifications()
         self.audioPlayer.addObserver(self, forKeyPath: #keyPath(AVPlayer.currentItem), options: .new, context: &playerContext)
         
-        for track in playbackSession.audioTracks {
-            
-            // TODO: All of this to get the ino of the file on the server. Future server release will include the ino with the session tracks
-            var audioFileIno = ""
-            let trackPath = track.metadata?.path ?? ""
-            if (!playbackSession.isLocal && playbackSession.episodeId != nil) {
-                let episodes = playbackSession.libraryItem?.media?.episodes ?? List<PodcastEpisode>()
-                let matchingEpisode:PodcastEpisode? = episodes.first(where: { $0.audioFile?.metadata?.path == trackPath })
-                audioFileIno = matchingEpisode?.audioFile?.ino ?? ""
-            } else if (!playbackSession.isLocal) {
-                let audioFiles = playbackSession.libraryItem?.media?.audioFiles ?? List<AudioFile>()
-                let matchingAudioFile = audioFiles.first(where: { $0.metadata?.path == trackPath })
-                audioFileIno = matchingAudioFile?.ino ?? ""
-            }
-            
-            if let playerAsset = createAsset(itemId: playbackSession.libraryItemId!, track: track, ino: audioFileIno) {
-                let playerItem = AVPlayerItem(asset: playerAsset)
-                if (playbackSession.playMethod == PlayMethod.transcode.rawValue) {
-                    playerItem.preferredForwardBufferDuration = 50
-                }
-                self.allPlayerItems.append(playerItem)
-            }
-        }
-        
+        // Sessions freeze the effective (LAN-or-primary) address at creation time,
+        // same as Android's PlaybackSession.serverAddress — mirrors DeviceManager.serverAddress.
+        let address = playbackSession.serverAddress ?? Store.effectiveAddress
+        self.allPlayerItems = playbackSession.audioTracks.compactMap { createPlayerItem(for: $0, of: playbackSession, address: address) }
+
         self.seekTarget = playbackSession.currentTime
         self.currentTrackIndex = getItemIndexForTime(time: playbackSession.currentTime)
         AbsLogger.info(message:"Starting track index \(self.currentTrackIndex) for start time \(playbackSession.currentTime)")
         
         let playerItems = self.allPlayerItems[self.currentTrackIndex..<self.allPlayerItems.count]
         AbsLogger.info(message:"Setting player items \(playerItems.count)")
-        
+        beginTranscode(playerItems.first, at: playbackSession.currentTime, of: playbackSession)
+
         for item in Array(playerItems) {
             self.audioPlayer.insert(item, after:self.audioPlayer.items().last)
         }
@@ -132,6 +124,7 @@ class AudioPlayer: NSObject {
         setupTimeObservers()
         setupQueueObserver()
         setupQueueItemStatusObserver()
+        setupWaitingObserver()
 
         AbsLogger.info(message:"Audioplayer ready")
     }
@@ -139,9 +132,11 @@ class AudioPlayer: NSObject {
     deinit {
         self.queueObserver?.invalidate()
         self.queueItemStatusObserver?.invalidate()
+        self.waitingObserver?.invalidate()
     }
     
     public func destroy() {
+        self.isOver = true
         // Pause is not synchronous causing this error on below lines:
         // AVAudioSession_iOS.mm:1206  Deactivating an audio session that has running I/O. All I/O should be stopped or paused prior to deactivating the audio session
         // It is related to L79 `AVAudioSession.sharedInstance().setActive(false)`
@@ -221,7 +216,9 @@ class AudioPlayer: NSObject {
             self.timeObserverToken = self.audioPlayer.addPeriodicTimeObserver(forInterval: time, queue: self.queue) { [weak self] time in
                 guard let self = self else { return }
                 // Also fires when playback starts, stops or jumps. pause() and seek() save on their own.
-                guard self.isPlaying(), let listeningSince = self.listeningSince else { return }
+                guard self.isPlaying(), let listeningSince = self.audibleSince else { return }
+                self.noteStreamUse()
+                self.checkStream()
                 guard let session = self.getPlaybackSession(), let currentTime = self.getCurrentTime() else { return }
 
                 // Like in MediaProgressSyncer.kt the first save comes 15 seconds after Play. Saving the start position
@@ -274,6 +271,8 @@ class AudioPlayer: NSObject {
                 self.currentTrackIndex = self.allPlayerItems.firstIndex(of:item) ?? 0
                 if (self.currentTrackIndex != prevTrackIndex) {
                     AbsLogger.info(message:"New Current track index \(self.currentTrackIndex)")
+                    // The player skips a track that failed to load, and says nothing about it
+                    if !self.isRebuildingQueue { self.setupQueueItemStatusObserver() }
                 }
             }
         }
@@ -321,15 +320,279 @@ class AudioPlayer: NSObject {
             }
         } else if (playerItem.status == .failed) {
             AbsLogger.error(message:"queueStatusObserver: FAILED \(playerItem.error?.localizedDescription ?? "")")
-            NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.failed.rawValue), object: nil)
-
-            // Mirrors PlayerListener.kt's onPlayerError: a CF challenge redirect during a media
-            // request surfaces here as a generic AVPlayerItem failure, not a distinguishable
-            // error code, so test the session instead of assuming the failure is CF-related.
-            AbsCfZeroTrust.checkSessionAndNotify()
+            if self.canLoadAgain(playerItem, of: playbackSession) {
+                // This is where to go on. The player is about to skip this track, and then it doesn't know anymore.
+                if self.seekTarget == nil { self.seekTarget = self.getCurrentTime() }
+                self.watchStream()
+                return
+            }
+            self.reportFailure()
         }
     }
+
+    private func reportFailure() {
+        self.isOver = true
+        NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.failed.rawValue), object: nil)
+
+        // Mirrors PlayerListener.kt's onPlayerError: a CF challenge redirect during a media
+        // request surfaces here as a generic AVPlayerItem failure, not a distinguishable
+        // error code, so test the session instead of assuming the failure is CF-related.
+        AbsCfZeroTrust.checkSessionAndNotify()
+    }
     
+    // MARK: - Keeping a stream going
+
+    // AVPlayer gives no error when the address of a stream stops answering. It plays what it has loaded, at home often half an
+    // hour, then it waits and keeps asking that same address. A next track that failed to load is skipped, also without a word.
+    // So look after the stream, and replace the tracks that won't come anymore while there is still something left to play.
+    // This is how a stream that was started at home moves from the LAN to the primary address. Android does that when its
+    // player gives an error, see handlePlayerPlaybackError in PlayerNotificationService.kt.
+
+    private static let secondsLeftToReplaceTracks = 90.0
+
+    private func setupWaitingObserver() {
+        self.waitingObserver = self.audioPlayer.observe(\.timeControlStatus) { [weak self] player, _ in
+            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                self?.watchStream()
+            } else if player.timeControlStatus == .playing {
+                DispatchQueue.main.async {
+                    guard let self = self, self.silentSince != nil else { return }
+                    self.listeningSince = self.audibleSince
+                    self.silentSince = nil
+                }
+            }
+        }
+    }
+
+    /// The session, if it is streamed from the connected server. Only of that one the addresses are known.
+    private func getStreamingSession() -> PlaybackSession? {
+        guard let session = self.getPlaybackSession(), !session.isLocal, session.serverConnectionConfigId == Store.serverConfig?.id else { return nil }
+        return session
+    }
+
+    /// True if this track comes from an address that is no longer in use: the LAN address, away from home
+    private func isLeftBehind(_ playerItem: AVPlayerItem) -> Bool {
+        guard let url = (playerItem.asset as? AVURLAsset)?.url, !url.isFileURL else { return false }
+        return EndpointResolver.shared.isLeftBehind(Store.serverConfig, url: url.absoluteString)
+    }
+
+    /// Streaming counts for the icons in the top bar like every other native request, as long as there is more to load
+    private func noteStreamUse() {
+        guard let playerItem = self.audioPlayer.currentItem, let url = (playerItem.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
+        if !self.loadedAhead(playerItem, from: playerItem.currentTime().seconds).isComplete {
+            EndpointResolver.shared.noteUse(Store.serverConfig, url: url.absoluteString)
+        }
+    }
+
+    /// How many seconds of this track are loaded from `time` on, and if that is the rest of it
+    private func loadedAhead(_ playerItem: AVPlayerItem, from time: Double) -> (seconds: Double, isComplete: Bool) {
+        let ranges = playerItem.loadedTimeRanges.map { $0.timeRangeValue }
+        guard let end = ranges.first(where: { $0.start.seconds <= time + 1 && $0.end.seconds >= time })?.end.seconds else { return (0, false) }
+        return (end - time, playerItem.duration.isNumeric && end >= playerItem.duration.seconds - 1)
+    }
+
+    /// True if the current track can't play from `time` until it is replaced
+    private func needsReplacement(toPlayFrom time: Double) -> Bool {
+        guard let session = self.getStreamingSession() else { return false }
+        let track = self.currentTrackIndex
+        if self.allPlayerItems[track].status == .failed { return true }
+        guard let playerItem = self.audioPlayer.currentItem, self.isLeftBehind(playerItem) else { return false }
+        return self.loadedAhead(playerItem, from: time - (session.audioTracks[track].startOffset ?? 0.0)).seconds < 1
+    }
+
+    private enum LoadFailure {
+        case noReply    // no connection, or a server that has trouble itself. The same track can be asked again later.
+        case refused    // whoever answers there doesn't have it: the session is gone, a login has expired, or it's another server
+        case unplayable // the file itself, that needs a transcode
+    }
+
+    private static func reason(for error: Error?) -> LoadFailure {
+        guard let error = error as NSError? else { return .unplayable }
+        switch (error.domain, error.code) {
+        case (NSURLErrorDomain, NSURLErrorFileDoesNotExist), (NSURLErrorDomain, NSURLErrorNoPermissionsToReadFile), (NSURLErrorDomain, NSURLErrorUserAuthenticationRequired):
+            return .refused // 404, 403 and 401
+        case (NSURLErrorDomain, _):
+            return .noReply
+        case (AVFoundationErrorDomain, AVError.serverIncorrectlyConfigured.rawValue):
+            return .refused // a web page
+        default:
+            return .unplayable
+        }
+    }
+
+    /// True if this failed track can still come, from the address it came from or from the other one
+    private func canLoadAgain(_ playerItem: AVPlayerItem, of session: PlaybackSession) -> Bool {
+        guard self.getStreamingSession() != nil else { return false }
+        let isFromLan = session.serverAddress != Store.serverConfig?.address
+        switch Self.reason(for: playerItem.error) {
+        case .noReply:
+            // Not if it never started from the primary address: then there is nothing to wait for
+            return isFromLan || self.isInitialized()
+        case .refused:
+            // On the LAN address that is reason enough to go to the primary one, like on Android
+            if isFromLan { EndpointResolver.shared.markUnhealthyAndFallback(Store.serverConfig) }
+            return isFromLan
+        case .unplayable:
+            return false
+        }
+    }
+
+    /// True if it should play or get ready, but has nothing to do that with
+    private var isStuck: Bool {
+        guard !self.isOver, self.getStreamingSession() != nil else { return false }
+        if self.isPlaying() && self.audioPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate { return true }
+        if self.isInitialized() && self.playWhenReady { return true }
+        let hasTrack = self.audioPlayer.currentItem.map { $0.status != .failed } ?? false
+        return !hasTrack && (self.isPlaying() || !self.isInitialized())
+    }
+
+    /// Looks after a stream that is stuck, until it goes on
+    private func watchStream() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isWatchingStream, self.isStuck else { return }
+            self.isWatchingStream = true
+
+            // In the background the app can be suspended as soon as it is silent
+            var backgroundTask = UIBackgroundTaskIdentifier.invalid
+            let endBackgroundTask = {
+                guard backgroundTask != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ABS:watchStream", expirationHandler: endBackgroundTask)
+
+            self.checkStream()
+            // Most of the time it is just loading, right after Play or a jump
+            self.checkStuckStream(after: 2, whenDone: endBackgroundTask)
+        }
+    }
+
+    private func checkStuckStream(after delay: TimeInterval, whenDone: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, self.isStuck else {
+                self?.isWatchingStream = false
+                self?.lastLoaded = nil
+                self?.isLoadingStalled = false
+                self?.hasLoggedNoConnection = false
+                whenDone()
+                return
+            }
+            if self.isPlaying() && self.silentSince == nil { self.silentSince = Date() - delay }
+            // When nothing came in, the player waits up to 30 seconds before it asks again. A new request doesn't, but
+            // give that some time too.
+            let loaded = self.audioPlayer.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.seconds ?? 0
+            self.isLoadingStalled = self.lastLoaded == loaded && Date().timeIntervalSince(self.lastReplacedAt) > 15
+            self.lastLoaded = loaded
+            // The LAN may be gone without a network change
+            EndpointResolver.shared.resolve(force: true) { [weak self] in self?.checkStream() }
+            self.checkStuckStream(after: 5, whenDone: whenDone)
+        }
+    }
+
+    /// The first track that has to be replaced to go on, nil if nothing has to be done yet
+    private func firstTrackToReplace() -> Int? {
+        guard let session = self.getStreamingSession(), let currentTime = self.getCurrentTime() else { return nil }
+        let isStuck = self.isStuck
+        guard let playerItem = self.audioPlayer.currentItem, playerItem.status != .failed else {
+            return isStuck ? self.getItemIndexForTime(time: currentTime) : nil
+        }
+
+        let track = self.currentTrackIndex
+        let loaded = self.loadedAhead(playerItem, from: currentTime - (session.audioTracks[track].startOffset ?? 0.0))
+        guard isStuck || loaded.seconds < Self.secondsLeftToReplaceTracks else { return nil }
+        if !loaded.isComplete && self.isLeftBehind(playerItem) { return track }
+        // Not a transcode, the server can need that long to make it
+        if isStuck && self.isLoadingStalled && session.playMethod == PlayMethod.directplay.rawValue { return track }
+
+        // This one can play to its end. The tracks after it all come from the same address, so the last one tells which.
+        let nextTracks = self.allPlayerItems[(track + 1)...]
+        guard let lastTrack = nextTracks.last, self.isLeftBehind(lastTrack) || nextTracks.contains(where: { $0.status == .failed }) else { return nil }
+        return track + 1
+    }
+
+    /// Replaces tracks if that is needed to go on. While it plays, the timer asks for this every 15 seconds.
+    private func checkStream() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isReplacingTracks else { return }
+
+            // Play was waiting for a track that turns out to be there after all, for example because the LAN is back
+            if self.isInitialized(), self.playWhenReady, let currentTime = self.getCurrentTime(), !self.needsReplacement(toPlayFrom: currentTime) {
+                self.playWhenReady = false
+                self.play()
+                return
+            }
+
+            guard let track = self.firstTrackToReplace(), let session = self.getStreamingSession() else { return }
+            let address = Store.effectiveAddress
+            guard let newTrack = self.createPlayerItem(for: session.audioTracks[track], of: session, address: address) else { return }
+
+            // Load the new track first, while the old one plays on. That also shows if this address works.
+            self.isReplacingTracks = true
+            let asset = newTrack.asset
+            Task { @MainActor [weak self] in
+                var isTooSlow = false
+                let timeout = DispatchWorkItem {
+                    isTooSlow = true
+                    asset.cancelLoading()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
+                let result = await Task { try await asset.load(.isPlayable) }.result
+                timeout.cancel()
+
+                guard let self = self else { return }
+                self.isReplacingTracks = false
+                switch result {
+                case .success(true):
+                    self.replaceTracks(startingWith: newTrack, at: track, address: address)
+                case .failure(let error) where isTooSlow || Self.reason(for: error) == .noReply:
+                    if !self.hasLoggedNoConnection { AbsLogger.info(message: "STREAM: No connection for track \(track), trying again until there is") }
+                    self.hasLoggedNoConnection = true
+                default:
+                    // Asking again won't help
+                    AbsLogger.error(message: "STREAM: Track \(track) can't be played")
+                    if self.isStuck { self.reportFailure() }
+                }
+            }
+        }
+    }
+
+    private func replaceTracks(startingWith newTrack: AVPlayerItem, at newTrackIndex: Int, address: String) {
+        // The player went on while the new track was loading
+        guard let track = self.firstTrackToReplace(), let session = self.getStreamingSession() else { return }
+        let playerItems = session.audioTracks.enumerated().compactMap { index, audioTrack in
+            index == newTrackIndex ? newTrack : self.createPlayerItem(for: audioTrack, of: session, address: address)
+        }
+        guard playerItems.count == self.allPlayerItems.count else { return }
+        AbsLogger.info(message: "STREAM: Going on from track \(track) on the \(address == Store.serverConfig?.address ? "primary" : "LAN") address")
+        let currentTime = self.getCurrentTime() ?? session.currentTime
+        self.lastReplacedAt = Date()
+        self.isLoadingStalled = false
+        self.hasLoggedNoConnection = false
+        let playsOn = track > self.currentTrackIndex && self.audioPlayer.currentItem?.status == .readyToPlay
+        let currentItem = playsOn ? self.audioPlayer.currentItem : nil
+        try? session.update { session.serverAddress = address }
+
+        self.isRebuildingQueue = true
+        for playerItem in self.audioPlayer.items() where playerItem !== currentItem { self.audioPlayer.remove(playerItem) }
+        self.allPlayerItems = playerItems
+        if let currentItem = currentItem { self.allPlayerItems[self.currentTrackIndex] = currentItem }
+        self.beginTranscode(self.allPlayerItems[track], at: currentTime, of: session)
+        for playerItem in self.allPlayerItems[track...] { self.audioPlayer.insert(playerItem, after: nil) }
+        self.isRebuildingQueue = false
+        if playsOn { return }
+
+        self.currentTrackIndex = track
+        // One that has yet to start does that when the track is ready
+        if self.isInitialized() && !self.playWhenReady {
+            self.seek(currentTime, from: "watchStream")
+            if self.isPlaying() {
+                self.audioPlayer.play()
+                self.rateManager.handlePlayEvent()
+            }
+        }
+        self.setupQueueItemStatusObserver()
+    }
+
     // MARK: - Methods
     public func play(allowSeekBack: Bool = false, isInitializing: Bool = false) {
         guard self.isInitialized() || isInitializing else { return }
@@ -340,6 +603,15 @@ class AudioPlayer: NSObject {
         
         // Determine where we are starting playback
         let currentTime = allowSeekBack ? PlayerTimeUtils.calcSeekBackTime(currentTime: session.currentTime, lastPlayedMs: session.updatedAt) : session.currentTime
+
+        // Otherwise the seek below would wait for an address that is gone. It plays when the track is replaced, see checkStream().
+        if self.isInitialized(), !self.isPlaying(), self.needsReplacement(toPlayFrom: currentTime) {
+            try? session.update { session.currentTime = currentTime }
+            self.seekTarget = currentTime
+            self.playWhenReady = true
+            self.watchStream()
+            return
+        }
 
         // Matches MediaProgressSyncer.kt's play(): fires unconditionally on every call,
         // including the very first play of a new session.
@@ -390,6 +662,7 @@ class AudioPlayer: NSObject {
             // First, so that the timer sees it when it fires because of the pause
             self.status = .paused
             self.listeningSince = nil
+            self.silentSince = nil
             self.audioPlayer.pause()
         }
         self.markAudioSessionAs(active: false)
@@ -399,8 +672,15 @@ class AudioPlayer: NSObject {
     /// Since when there is listening to save. Nil while paused: that was saved at the pause, and saving it again would date
     /// an old position as new and replace one from another device. Like in MediaProgressSyncer.kt also nil in the first second.
     var unsavedListeningSince: Date? {
-        guard self.isPlaying(), let listeningSince = self.listeningSince, Date().timeIntervalSince(listeningSince) >= 1 else { return nil }
+        guard self.isPlaying(), let listeningSince = self.audibleSince, Date().timeIntervalSince(listeningSince) >= 1 else { return nil }
         return listeningSince
+    }
+
+    /// listeningSince, moved forward so that what isn't saved yet is only the time until it fell silent
+    private var audibleSince: Date? {
+        guard let listeningSince = self.listeningSince, let silentSince = self.silentSince else { return self.listeningSince }
+        let lastSave = Date(timeIntervalSince1970: (self.getPlaybackSession()?.updatedAt ?? 0) / 1000)
+        return Date() - max(0, silentSince.timeIntervalSince(max(listeningSince, lastSave)))
     }
 
     /// For a pause or stop. Without new listening the session is returned as it was saved before.
@@ -412,6 +692,7 @@ class AudioPlayer: NSObject {
 
     public func pause() {
         guard self.isInitialized() else { return }
+        self.playWhenReady = false
 
         // Both are reset by pauseAudioOnly()
         let wasPlaying = self.isPlaying()
@@ -514,7 +795,7 @@ class AudioPlayer: NSObject {
         AbsLogger.info(message:"SEEK: Seek to index \(indexOfSeek) | Current index \(self.currentTrackIndex)")
 
         // The timer only saves while playing
-        if !self.isPlaying() && from != "queueItemStatusObserver" {
+        if !self.isPlaying() && from != "queueItemStatusObserver" && from != "watchStream" {
             let savedSession = PlayerProgress.shared.save(playbackSession, currentTime: to, listeningSince: nil)
             Task { await PlayerProgress.shared.send(savedSession, rateLimit: true) }
         }
@@ -665,11 +946,39 @@ class AudioPlayer: NSObject {
         Store.requestTargetIsPrimaryServer(urlString)
     }
 
-    private func createAsset(itemId:String, track:AudioTrack, ino:String) -> AVAsset? {
+    /// The server makes a transcode from the position where it is needed. Without this the player asks for the very beginning
+    /// first, and the server starts over there.
+    private func beginTranscode(_ playerItem: AVPlayerItem?, at time: Double, of playbackSession: PlaybackSession) {
+        guard playbackSession.playMethod == PlayMethod.transcode.rawValue else { return }
+        playerItem?.seek(to: CMTime(seconds: time, preferredTimescale: 1000), completionHandler: nil)
+    }
+
+    private func createPlayerItem(for track: AudioTrack, of playbackSession: PlaybackSession, address: String) -> AVPlayerItem? {
+        // TODO: All of this to get the ino of the file on the server. Future server release will include the ino with the session tracks
+        var audioFileIno = ""
+        let trackPath = track.metadata?.path ?? ""
+        if (!playbackSession.isLocal && playbackSession.episodeId != nil) {
+            let episodes = playbackSession.libraryItem?.media?.episodes ?? List<PodcastEpisode>()
+            let matchingEpisode:PodcastEpisode? = episodes.first(where: { $0.audioFile?.metadata?.path == trackPath })
+            audioFileIno = matchingEpisode?.audioFile?.ino ?? ""
+        } else if (!playbackSession.isLocal) {
+            let audioFiles = playbackSession.libraryItem?.media?.audioFiles ?? List<AudioFile>()
+            let matchingAudioFile = audioFiles.first(where: { $0.metadata?.path == trackPath })
+            audioFileIno = matchingAudioFile?.ino ?? ""
+        }
+
+        guard let playerAsset = createAsset(itemId: playbackSession.libraryItemId!, track: track, ino: audioFileIno, address: address) else { return nil }
+        let playerItem = AVPlayerItem(asset: playerAsset)
+        if (playbackSession.playMethod == PlayMethod.transcode.rawValue) {
+            playerItem.preferredForwardBufferDuration = 50
+        }
+        return playerItem
+    }
+
+    private func createAsset(itemId:String, track:AudioTrack, ino:String, address: String) -> AVAsset? {
         guard let playbackSession = self.getPlaybackSession() else { return nil }
-        // Sessions freeze the effective (LAN-or-primary) address at creation time,
-        // same as Android's PlaybackSession.serverAddress — mirrors DeviceManager.serverAddress.
-        let address = playbackSession.serverAddress ?? Store.effectiveAddress
+        // The app checks this setting when a book is opened, but one that was started at home can go on on the road
+        var options: [String: Any] = [AVURLAssetAllowsCellularAccessKey: Database.shared.getDeviceSettings().streamingUsingCellular != "NEVER"]
 
         if (playbackSession.playMethod == PlayMethod.directplay.rawValue) {
             // As of v2.22.0 tracks use a different endpoint
@@ -686,9 +995,9 @@ class AudioPlayer: NSObject {
             if let customHeaders = Store.customHeaders, !customHeaders.isEmpty, requestHostMatchesServer(contentUrl) {
                 var headers: [String: String] = ["Authorization": "Bearer \(Store.serverConfig!.token)"]
                 for (key, value) in customHeaders { headers[key] = value }
-                return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+                options["AVURLAssetHTTPHeaderFieldsKey"] = headers
             }
-            return AVURLAsset(url: url)
+            return AVURLAsset(url: url, options: options)
         } else if (playbackSession.playMethod == PlayMethod.local.rawValue) {
             guard let localFile = track.getLocalFile() else {
                 // Worst case we can stream the file
@@ -706,7 +1015,8 @@ class AudioPlayer: NSObject {
             if let customHeaders = Store.customHeaders, requestHostMatchesServer(contentUrl) {
                 for (key, value) in customHeaders { headers[key] = value }
             }
-            return AVURLAsset(url: URL(string: contentUrl)!, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+            return AVURLAsset(url: URL(string: contentUrl)!, options: options)
         }
     }
     
@@ -945,7 +1255,8 @@ class AudioPlayer: NSObject {
 
                 if audioPlayer.currentItem == nil {
                    // if the queue is rebuilding, we expect the current item may be nil
-                   if self.isRebuildingQueue {
+                   // or, while it should be playing, that a track has failed to load (see watchStream)
+                   if self.isRebuildingQueue || self.isPlaying() {
                      return
                    }
                    AbsLogger.info(message:"Player ended or next item is nil, marking ended")

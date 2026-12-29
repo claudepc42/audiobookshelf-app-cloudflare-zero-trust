@@ -15,11 +15,9 @@ class Store {
 
     /// The address to actually make requests against — the resolved LAN address when
     /// reachable and verified as ABS, otherwise the server's primary address. Mirrors
-    /// DeviceManager.serverAddress on Android (EndpointResolver.effectiveAddress with
-    /// a fallback to serverConfig.address while nothing has been resolved yet).
+    /// DeviceManager.serverAddress on Android.
     public static var effectiveAddress: String {
-        let resolved = EndpointResolver.shared.effectiveAddress
-        return resolved.isEmpty ? (serverConfig?.address ?? "") : resolved
+        return EndpointResolver.shared.addressFor(serverConfig)
     }
 
     /// True when `urlString` targets the exact same origin (scheme, host, and effective
@@ -33,10 +31,10 @@ class Store {
     /// Cloudflare-fronted origin, and forwarding them anywhere else is a credential leak.
     /// Single shared implementation for both ApiClient.swift (plain API requests) and
     /// AudioPlayer.swift (streaming/download asset requests), which both need this check.
-    public static func requestTargetIsPrimaryServer(_ urlString: String) -> Bool {
+    public static func requestTargetIsPrimaryServer(_ urlString: String, server: ServerConnectionConfig? = serverConfig) -> Bool {
         guard let requestURL = URL(string: urlString),
               let requestHost = requestURL.host,
-              let serverURL = URL(string: serverConfig?.address ?? ""),
+              let serverURL = URL(string: server?.address ?? ""),
               let serverHost = serverURL.host,
               !serverHost.isEmpty else {
             return false

@@ -12,7 +12,8 @@ import RealmSwift
 class ApiClient {
     private static let secureStorage = SecureStorage()
 
-    private static func baseHeaders() -> HTTPHeaders {
+    /// The headers for a request to exactly this URL. The address in use can change at any moment, also right in between.
+    private static func baseHeaders(for url: String = Store.effectiveAddress) -> HTTPHeaders {
         var headers: HTTPHeaders = [
             "Authorization": "Bearer \(Store.serverConfig!.token)"
         ]
@@ -22,20 +23,13 @@ class ApiClient {
         // LAN routing is active, and without this check those credentials would be
         // sent to the LAN host too — a real credential-disclosure bug, not just a
         // wasted header, since the LAN connection isn't behind Cloudflare at all.
-        if let customHeaders = Store.customHeaders, !customHeaders.isEmpty, requestTargetIsPrimaryServer() {
+        // See Store.requestTargetIsPrimaryServer for why this must be an exact origin match.
+        if let customHeaders = Store.customHeaders, !customHeaders.isEmpty, Store.requestTargetIsPrimaryServer(url) {
             for (key, value) in customHeaders {
                 headers.add(name: key, value: value)
             }
         }
         return headers
-    }
-
-    /// True when Store.effectiveAddress (what every request in this file actually
-    /// targets) is the exact same origin as the primary, Cloudflare-fronted server
-    /// address — i.e. we are NOT currently routed via the LAN address. See
-    /// Store.requestTargetIsPrimaryServer for why this must be an exact origin match.
-    private static func requestTargetIsPrimaryServer() -> Bool {
-        Store.requestTargetIsPrimaryServer(Store.effectiveAddress)
     }
 
     public static func getData(from url: URL, completion: @escaping (UIImage?) -> Void) {
@@ -176,6 +170,8 @@ class ApiClient {
         let configId: String
         let token: String
         let usedLan: Bool
+        // As long as OkHttp waits on Android. The default of 60 seconds is too long to find out that the LAN is gone.
+        var timeout: TimeInterval { usedLan ? 10 : 60 }
     }
 
     /// The server a refresh is for, as plain values: a live Realm object must not be kept while waiting
@@ -204,11 +200,13 @@ class ApiClient {
             AbsLogger.error(message: "Server config not set")
             return nil
         }
-        let address = Store.effectiveAddress
+        let address = EndpointResolver.shared.addressFor(config)
+        let url = "\(address)/\(endpoint)"
+        EndpointResolver.shared.noteUse(config, url: url)
         return SentRequest(
             endpoint: endpoint,
-            url: "\(address)/\(endpoint)",
-            headers: baseHeaders(),
+            url: url,
+            headers: baseHeaders(for: url),
             configId: config.id,
             token: config.token,
             usedLan: address != config.address && address == config.localAddress
@@ -226,7 +224,7 @@ class ApiClient {
         if afterRefresh {
             // The primary server just issued this token, so a 401 from the LAN address means that whatever
             // answers there isn't our server. Stop using it instead of sending it credentials again.
-            if !isRetry, giveUpLanAddress(sent) {
+            if !isRetry, giveUpLanAddress(sent, isOtherServer: true) {
                 AbsLogger.error(message: "handleUnauthorized: The LAN address rejected a new token, using the primary address for \(sent.endpoint)")
                 resend(true)
                 return
@@ -389,9 +387,9 @@ class ApiClient {
     // MARK: - LAN fallback
 
     /// Stops using the LAN address if `sent` went there. True means the request is worth one retry on the primary.
-    private static func giveUpLanAddress(_ sent: SentRequest) -> Bool {
+    private static func giveUpLanAddress(_ sent: SentRequest, isOtherServer: Bool = false) -> Bool {
         guard sent.usedLan, let config = Store.serverConfig, config.id == sent.configId else { return false }
-        EndpointResolver.shared.markUnhealthyAndFallback(config: config)
+        EndpointResolver.shared.markUnhealthyAndFallback(config, isOtherServer: isOtherServer)
         return true
     }
 
@@ -435,7 +433,7 @@ class ApiClient {
             return
         }
 
-        AF.request(sent.url, method: .get, headers: sent.headers).responseDecodable(of: decodable) { response in
+        AF.request(sent.url, method: .get, headers: sent.headers, requestModifier: { $0.timeoutInterval = sent.timeout }).responseDecodable(of: decodable) { response in
             if response.response?.statusCode == 401 {
                 handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
                     getResourceWithTokenRefresh(endpoint: endpoint, decodable: decodable, isRetry: isRetry, afterRefresh: true, callback: callback)
@@ -466,7 +464,7 @@ class ApiClient {
             return
         }
 
-        AF.request(sent.url, method: .post, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers).responseDecodable(of: decodable) { response in
+        AF.request(sent.url, method: .post, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers, requestModifier: { $0.timeoutInterval = sent.timeout }).responseDecodable(of: decodable) { response in
             if response.response?.statusCode == 401 {
                 handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
                     postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, decodable: decodable, isRetry: isRetry, afterRefresh: true, callback: callback)
@@ -508,7 +506,7 @@ class ApiClient {
             return
         }
 
-        AF.request(sent.url, method: method, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers).response { response in
+        AF.request(sent.url, method: method, parameters: parameters, encoder: JSONParameterEncoder.default, headers: sent.headers, requestModifier: { $0.timeoutInterval = sent.timeout }).response { response in
             let statusCode = response.response?.statusCode
             if statusCode == 401 {
                 handleUnauthorized(sent, isRetry: isRetry, afterRefresh: afterRefresh, resend: { isRetry in
@@ -543,7 +541,7 @@ class ApiClient {
 
     // MARK: - API Functions
     
-    public static func startPlaybackSession(libraryItemId: String, episodeId: String?, forceTranscode:Bool, callback: @escaping (_ param: PlaybackSession) -> Void) {
+    public static func startPlaybackSession(libraryItemId: String, episodeId: String?, forceTranscode:Bool, callback: @escaping (_ param: PlaybackSession?) -> Void) {
         var endpoint = "api/items/\(libraryItemId)/play"
         if episodeId != nil {
             endpoint += "/\(episodeId!)"
@@ -574,7 +572,7 @@ class ApiClient {
         postResourceWithTokenRefresh(endpoint: endpoint, parameters: parameters, decodable: PlaybackSession.self) { session in
             guard let session = session else {
                 AbsLogger.error(message: "startPlaybackSession: Failed to create playback session")
-                callback(PlaybackSession()) // Return empty session on failure
+                callback(nil)
                 return
             }
             
@@ -590,6 +588,39 @@ class ApiClient {
         }
     }
     
+    /**
+     * The server makes a transcode while it plays, and the player skips the parts that aren't there yet. So wait until the
+     * minute from the current position on is there, but not longer than 20 seconds.
+     */
+    public static func waitForTranscode(_ session: PlaybackSession) async {
+        guard let address = session.serverAddress, let contentUrl = session.audioTracks.first?.contentUrl,
+              let playlistUrl = URL(string: "\(address)\(contentUrl)") else { return }
+        let headers = baseHeaders(for: playlistUrl.absoluteString)
+        let setTimeout: Session.RequestModifier = { $0.timeoutInterval = 10 }
+        guard let playlist = try? await AF.request(playlistUrl, headers: headers, requestModifier: setTimeout).validate().serializingString().value else { return }
+
+        // For each part the playlist has a line with its length, and then one with its name
+        var parts: [String] = []
+        var time = 0.0
+        for line in playlist.split(whereSeparator: { $0.isNewline }) {
+            if line.hasPrefix("#EXTINF:") {
+                time += Double(line.dropFirst("#EXTINF:".count).prefix(while: { $0 != "," })) ?? 0
+            } else if !line.hasPrefix("#"), time > session.currentTime, time < session.currentTime + 60 {
+                parts.append(String(line))
+            }
+        }
+
+        // One after the other, because the server starts over when it is asked for a part that is far ahead
+        let start = Date()
+        for part in parts {
+            guard let url = URL(string: part, relativeTo: playlistUrl) else { return }
+            while await AF.request(url, method: .head, headers: headers, requestModifier: setTimeout).serializingData().response.response?.statusCode == 404 {
+                guard Date().timeIntervalSince(start) < 20 else { return }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+    }
+
     public static func reportPlaybackProgress(report: PlaybackReport, sessionId: String) async -> Bool {
         return await withCheckedContinuation { continuation in
             postResourceWithTokenRefresh(endpoint: "api/session/\(sessionId)/sync", parameters: report) { success in

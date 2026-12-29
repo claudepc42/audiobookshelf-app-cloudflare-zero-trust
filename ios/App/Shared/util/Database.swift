@@ -82,6 +82,21 @@ class Database {
         }
     }
 
+    /// - Returns: False if there is no such server
+    public func updateServerConnectionConfigLocalAddress(id: String, localAddress: String?) -> Bool {
+        do {
+            let realm = try Realm()
+            guard let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id) else { return false }
+            try realm.write {
+                config.localAddress = localAddress
+            }
+            return true
+        } catch {
+            AbsLogger.error(message: "Failed to update server connection config LAN address", error: error)
+            return false
+        }
+    }
+
     public func deleteServerConnectionConfig(id: String) {
         let realm = try! Realm()
         let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id)

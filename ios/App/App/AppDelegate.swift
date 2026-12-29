@@ -88,6 +88,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // are registered from app launch, not just whenever something first reads it.
         _ = WidgetDataBridge.shared
 
+        EndpointResolver.shared.start()
+
         return true
     }
 

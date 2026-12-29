@@ -110,6 +110,7 @@ public class AbsAudioPlayer: CAPPlugin, CAPBridgedPlugin {
             }
         } else { // Playing from the server
             ApiClient.startPlaybackSession(libraryItemId: libraryItemId!, episodeId: episodeId, forceTranscode: false) { [weak self] session in
+                guard let session = session else { return call.resolve([:]) }
                 do {
                     if (startTimeOverride != nil) {
                         session.currentTime = startTimeOverride!
@@ -277,16 +278,34 @@ public class AbsAudioPlayer: CAPPlugin, CAPBridgedPlugin {
 
     @objc func onPlaybackFailed() {
         if (PlayerHandler.getPlayMethod() == PlayMethod.directplay.rawValue) {
-            let session = PlayerHandler.getPlaybackSession()
             let playWhenReady = PlayerHandler.getPlayWhenReady()
-            let libraryItemId = session?.libraryItemId ?? ""
-            let episodeId = session?.episodeId ?? nil
+            let resumeTime = PlayerHandler.getCurrentTime() ?? 0
+            let failedSession = PlayerHandler.savePosition()
+            let libraryItemId = failedSession?.libraryItemId ?? ""
+            let episodeId = failedSession?.episodeId ?? nil
             AbsLogger.info(message: "Forcing Transcode")
 
             // If direct playing then fallback to transcode
-            ApiClient.startPlaybackSession(libraryItemId: libraryItemId, episodeId: episodeId, forceTranscode: true) { [weak self] session in
+            Task { @MainActor [weak self] in
+                // The server starts a transcode at the position it has, so tell it the current one first. When it has
+                // forgotten the session, it takes it as one that was played offline.
+                let syncResult = await PlayerProgress.shared.send(failedSession, rateLimit: false)
+                if syncResult?.serverSyncSuccess != true, let failedSession = failedSession {
+                    _ = await ApiClient.reportLocalPlaybackProgress(failedSession)
+                }
+                let session = await withCheckedContinuation { continuation in
+                    ApiClient.startPlaybackSession(libraryItemId: libraryItemId, episodeId: episodeId, forceTranscode: true) { continuation.resume(returning: $0) }
+                }
+                if let session = session {
+                    // Never back to an older position, like on Android
+                    session.currentTime = max(session.currentTime, resumeTime)
+                    await ApiClient.waitForTranscode(session)
+                }
+
+                // Closed, or something else was started in the meantime
+                guard let self = self, PlayerHandler.getPlaybackSession()?.id == failedSession?.id else { return }
+                guard let session = session else { return self.stopFailedPlayback() }
                 do {
-                    guard let self = self else { return }
                     try session.save()
                     PlayerHandler.startPlayback(sessionId: session.id, playWhenReady: playWhenReady, playbackRate: PlayerSettings.main().playbackRate)
                     self.sendPlaybackSession(session: try session.asDictionary())
@@ -297,11 +316,17 @@ public class AbsAudioPlayer: CAPPlugin, CAPBridgedPlugin {
                 }
             }
         } else {
-            self.notifyListeners("onPlaybackFailed", data: [
-                "value": "Playback Error"
-            ])
+            self.stopFailedPlayback()
         }
 
+    }
+
+    private func stopFailedPlayback() {
+        self.notifyListeners("onPlaybackFailed", data: [
+            "value": "Playback Error"
+        ])
+        // Not right away, this can be called by the player itself
+        DispatchQueue.main.async { PlayerHandler.stopPlayback() }
     }
 
     @objc func sendPrepareMetadataEvent(itemId: String, playWhenReady: Bool) {
