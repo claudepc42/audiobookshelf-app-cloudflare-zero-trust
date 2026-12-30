@@ -174,13 +174,23 @@ export default {
       this.stopCover()
       this.resolvedSrc = null
       if (!url) return
-      this.stopCoverCb = this.$coverCache.use(
+      const coverCache = this.getCoverCache()
+      if (!coverCache) {
+        this.resolvedSrc = url
+        return
+      }
+      this.stopCoverCb = coverCache.use(
         url,
         (src) => {
           this.resolvedSrc = src
         },
         this.coverTier
       )
+    },
+    // The cards in a list are mounted by hand with no parent (bookshelfCardsHelpers.js), so `this.$coverCache` is
+    // undefined for the covers on them (Nuxt reads it from the root component). Same way around it as in GroupCover.
+    getCoverCache() {
+      return this.$coverCache || (typeof window !== 'undefined' && window.$nuxt ? window.$nuxt.$coverCache : null)
     },
     stopCover() {
       if (this.stopCoverCb) this.stopCoverCb()
@@ -211,7 +221,7 @@ export default {
       }
 
       // Shown from the live URL (the copy could not be saved earlier): try to save one for next time
-      if (!this.isLocal && !this.downloadCover && this.resolvedSrc && !this.resolvedSrc.startsWith('blob:')) this.$coverCache?.remember(this.fullCoverUrl, this.coverTier)
+      if (!this.isLocal && !this.downloadCover && this.resolvedSrc && !this.resolvedSrc.startsWith('blob:')) this.getCoverCache()?.remember(this.fullCoverUrl, this.coverTier)
 
       this.$emit('imageLoaded', this.fullCoverUrl)
     },
@@ -219,7 +229,7 @@ export default {
       console.error('ImgError', err)
       // The saved copy itself would not load: forget it and use the live cover
       if (this.resolvedSrc && this.resolvedSrc.startsWith('blob:')) {
-        this.$coverCache?.forget(this.fullCoverUrl)
+        this.getCoverCache()?.forget(this.fullCoverUrl)
         this.resolvedSrc = this.fullCoverUrl
         return
       }

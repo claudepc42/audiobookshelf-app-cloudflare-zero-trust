@@ -172,7 +172,7 @@ Vue.prototype.$secondsToTimestamp = (seconds) => {
 
 Vue.prototype.$secondsToTimestampFull = (seconds) => {
   let _seconds = Math.round(seconds)
-  let _minutes = Math.floor(seconds / 60)
+  let _minutes = Math.floor(_seconds / 60) // from the rounded seconds, otherwise 19:59.6 reads 19:60
   _seconds -= _minutes * 60
   let _hours = Math.floor(_minutes / 60)
   _minutes -= _hours * 60
