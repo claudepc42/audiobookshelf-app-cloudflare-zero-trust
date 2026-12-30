@@ -92,6 +92,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     fun onNetworkMeteredChanged(isUnmetered: Boolean)
     fun onMediaItemHistoryUpdated(mediaItemHistory: MediaItemHistory)
     fun onPlaybackSpeedChanged(playbackSpeed: Float)
+    fun onPlayingNextInSeries(title: String)
   }
   private val binder = LocalBinder()
 
@@ -113,6 +114,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   lateinit var sleepTimerManager: SleepTimerManager
   lateinit var mediaProgressSyncer: MediaProgressSyncer
+  lateinit var nextInSeries: NextInSeries
 
   private var notificationId = 10
   private var channelId = "audiobookshelf_channel"
@@ -206,6 +208,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     mPlayer.release()
     castPlayer?.release()
     mediaSession.release()
+    nextInSeries.cancel()
     mediaProgressSyncer.reset()
     metadataScope.cancel()
 
@@ -253,6 +256,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
     // Initialize Media Progress Syncer
     mediaProgressSyncer = MediaProgressSyncer(this, apiHandler)
+
+    nextInSeries = NextInSeries(this, apiHandler)
 
     // Initialize shake sensor
     Log.d(tag, "onCreate Register sensor listener ${mAccelerometer?.isWakeUpSensor}")
@@ -684,8 +689,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     }
   }
 
-  fun handlePlaybackEnded() {
-    Log.d(tag, "handlePlaybackEnded")
+  /** @param isSleepTime a sleep timer for the end of the last chapter is over together with the book */
+  fun handlePlaybackEnded(isSleepTime: Boolean) {
+    Log.d(tag, "handlePlaybackEnded isSleepTime=$isSleepTime")
+    if (!isSleepTime) currentPlaybackSession?.let { nextInSeries.start(it) }
+
     if (isAndroidAuto && currentPlaybackSession?.isPodcastEpisode == true) {
       Log.d(tag, "Podcast playback ended on android auto")
       val libraryItem = currentPlaybackSession?.libraryItem ?: return
@@ -1070,6 +1078,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   fun closePlayback(calledOnError: Boolean? = false) {
     Log.d(tag, "closePlayback")
+    nextInSeries.cancel()
     val config = DeviceManager.serverConnectionConfig
 
     val isLocal = mediaProgressSyncer.currentIsLocal

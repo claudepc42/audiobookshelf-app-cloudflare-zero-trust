@@ -504,7 +504,8 @@ export default {
 
       // If 4 seconds or less into current chapter, then go to previous
       if (this.currentTime - this.currentChapter.start <= 4) {
-        const currChapterIndex = this.chapters.findIndex((ch) => Number(ch.start) <= this.currentTime && Number(ch.end) >= this.currentTime)
+        // Not looked up by time: right at the start of a chapter, the one before it ends at that same moment
+        const currChapterIndex = this.chapters.indexOf(this.currentChapter)
         if (currChapterIndex > 0) {
           const prevChapter = this.chapters[currChapterIndex - 1]
           this.seek(prevChapter.start)
@@ -686,6 +687,13 @@ export default {
     },
     pause() {
       AbsAudioPlayer.pausePlayer()
+      this.stopPlayInterval()
+      this.isPlaying = false
+    },
+    // For the question which position to keep. A normal pause saves this phone's position and sends it to the
+    // server, and the newer one there would be gone if the app gets closed before the question is answered.
+    pauseWithoutSync() {
+      AbsAudioPlayer.pausePlayer({ skipSync: true })
       this.stopPlayInterval()
       this.isPlaying = false
     },
@@ -890,7 +898,12 @@ export default {
     // book's series and starts it. Server items only for now — local/offline
     // library chaining isn't handled here, same scope note as the NH source
     // itself doesn't address local downloads either (NH is web-only).
+    //
+    // Not on Android: this page sleeps while the screen is off or another app is
+    // in front, so the player service does it itself, see NextInSeries.kt. The
+    // iPhone does it itself in the background, see playNextInSeries() there.
     async checkAutoplayNext() {
+      if (this.$platform === 'android') return
       if (this.autoplayNextTriggered) return
       if (!this.$store.state.nhSettings?.autoplaySeries) return
       const libraryItemId = this.playbackSession?.libraryItemId
@@ -953,14 +966,20 @@ export default {
       const next = after.find((x) => x.audio && !finishedIds[x.id])
       if (!next) return
 
-      this.$toast.info(next.title ? `Playing next in series: ${next.title}` : 'Playing next in series')
-
       // Prefer a local copy of the chosen next book if one's downloaded,
       // same as every other play-item entry point -- otherwise autoplay
       // always streamed even an already-downloaded next book.
       const localNext = await this.$db.getLocalLibraryItemByLId(next.id).catch(() => null)
+      // A book that has to be streamed never starts by itself over a cellular connection
+      if (!localNext && this.$store.state.networkConnectionType === 'cellular') return
+
+      this.onPlayingNextInSeries({ value: next.title })
       const nextLibraryItemId = localNext ? localNext.id : next.id
       this.$eventBus.$emit('play-item', { libraryItemId: nextLibraryItemId, serverLibraryItemId: next.id })
+    },
+    // Android sends this when it starts the next book by itself
+    onPlayingNextInSeries({ value: title }) {
+      this.$toast.info(title ? `Playing next in series: ${title}` : 'Playing next in series')
     },
     // When a playback session is started the native android/ios will send the session
     onPlaybackSession(playbackSession) {
@@ -1007,6 +1026,7 @@ export default {
       AbsAudioPlayer.addListener('onProgressSyncFailing', this.showProgressSyncIsFailing)
       AbsAudioPlayer.addListener('onProgressSyncSuccess', this.showProgressSyncSuccess)
       AbsAudioPlayer.addListener('onPlaybackSpeedChanged', this.onPlaybackSpeedChanged)
+      AbsAudioPlayer.addListener('onPlayingNextInSeries', this.onPlayingNextInSeries)
     },
     async screenOrientationChange() {
       if (this.isRefreshingUI) return

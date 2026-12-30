@@ -147,9 +147,10 @@ class PlayerListener(var playerNotificationService:PlayerNotificationService) : 
       }
       if (playerNotificationService.currentPlayer.playbackState == Player.STATE_ENDED) {
         Log.d(tag, "STATE_ENDED")
+        val isSleepTime = playerNotificationService.sleepTimerManager.handlePlaybackEnded()
         playerNotificationService.sendClientMetadata(PlayerState.ENDED)
 
-        playerNotificationService.handlePlaybackEnded()
+        playerNotificationService.handlePlaybackEnded(isSleepTime)
       }
       if (playerNotificationService.currentPlayer.playbackState == Player.STATE_IDLE) {
         Log.d(tag, "STATE_IDLE")

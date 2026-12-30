@@ -40,6 +40,7 @@ class MediaProgressSyncer(
   // because a local session resets it on every 15s local save, so it never got 60s old.
   private var lastServerSyncTime: Long = 0
   private var failedSyncs: Int = 0
+  private var skipPauseSyncUntil: Long = 0 // see skipNextPauseSync
 
   var currentPlaybackSession: PlaybackSession? = null // copy of pb session currently syncing
   var currentLocalMediaProgress: LocalMediaProgress? = null
@@ -151,6 +152,16 @@ class MediaProgressSyncer(
     }
   }
 
+  /**
+   * Called right before the app pauses to ask which position to keep, this phone's or the newer one on
+   * the server. Saving and sending this phone's position with that pause would answer the question
+   * already: the server's newer one would be gone if the app gets closed before the user has chosen.
+   * Counts for the pause that follows right away, and runs out by itself if none does.
+   */
+  fun skipNextPauseSync() {
+    skipPauseSyncUntil = System.currentTimeMillis() + 2000L
+  }
+
   fun pause(cb: () -> Unit) {
     if (!listeningTimerRunning) return
 
@@ -160,14 +171,22 @@ class MediaProgressSyncer(
     Log.d(tag, "pause: Pausing progress syncer for $currentDisplayTitle")
     Log.d(tag, "pause: Last sync time $lastSyncTime")
 
-    val currentTime = playerNotificationService.getCurrentTimeSeconds()
-    if (currentTime > 0) { // Current time should always be > 0 on pause
-      sync(true, currentTime) { syncResult ->
-        lastSyncTime = 0L
-        Log.d(tag, "pause: Set last sync time 0 $lastSyncTime")
-        failedSyncs = 0
+    val skipSync = System.currentTimeMillis() < skipPauseSyncUntil
+    skipPauseSyncUntil = 0L
 
-        currentPlaybackSession?.let { playbackSession ->
+    val currentTime = playerNotificationService.getCurrentTimeSeconds()
+    if (currentTime > 0 && !skipSync) { // Current time should always be > 0 on pause
+      val pausedSession = currentPlaybackSession
+      sync(true, currentTime) { syncResult ->
+        // With a weak signal the server's answer takes many seconds. If the book, or the next one, has been playing again
+        // since then, these belong to that: without a last sync time nothing would be saved until the pause after next.
+        if (!listeningTimerRunning) {
+          lastSyncTime = 0L
+          Log.d(tag, "pause: Set last sync time 0 $lastSyncTime")
+          failedSyncs = 0
+        }
+
+        pausedSession?.let { playbackSession ->
           MediaEventManager.pauseEvent(playbackSession, syncResult)
         }
 
@@ -175,7 +194,7 @@ class MediaProgressSyncer(
       }
     } else {
       lastSyncTime = 0L
-      Log.d(tag, "pause: Set last sync time 0 $lastSyncTime (current time < 0)")
+      Log.d(tag, "pause: Set last sync time 0 $lastSyncTime (current time $currentTime, skip sync $skipSync)")
       failedSyncs = 0
 
       currentPlaybackSession?.let { playbackSession ->

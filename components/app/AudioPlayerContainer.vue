@@ -23,6 +23,8 @@ export default {
       serverPositionPrompt: { serverTime: 0, startTime: 0, serverUpdatedAt: 0, mediaProgress: null },
       // Session id whose server position was already compared this time the app was in front
       serverPositionCheckedFor: null,
+      // Session id the question which position to keep was asked for, until it plays on
+      serverPositionAskedFor: null,
       // The downloaded item Play was just tapped on, and how old its saved position was (see localLastUpdateFor)
       progressAtPlayTap: null,
       isReady: false,
@@ -65,13 +67,23 @@ export default {
     },
     currentPlaybackSession() {
       return this.$store.state.currentPlaybackSession
+    },
+    // Android: the playing item's id on the server the app is connected to, null if it belongs to another one.
+    // One match is enough: a stream can run over the LAN address, and a download can come from another account
+    // on the same server.
+    sessionServerItemId() {
+      const session = this.currentPlaybackSession
+      if (this.isIos || !session?.libraryItemId) return null
+      const configId = this.$store.getters['user/getServerConnectionConfigId']
+      const address = this.$store.getters['user/getServerAddress']
+      const isThisServer = (configId && session.serverConnectionConfigId === configId) || (address && session.serverAddress === address)
+      return isThisServer ? session.libraryItemId : null
     }
   },
   watch: {
-    // In the background iOS starts the next book of a series by itself. New bookmarks have to go to that one.
-    currentPlaybackSession(session) {
-      if (this.isIos && session?.libraryItemId) this.serverLibraryItemId = session.libraryItemId
-    }
+    currentPlaybackSession: 'followPlayingItem',
+    // The item was already playing before the app was connected to its server
+    sessionServerItemId: 'followPlayingItem'
   },
   methods: {
     // Bookmark/sleep-timer taps on the NanoHive widget can't open these modals
@@ -108,6 +120,19 @@ export default {
       if (type === 'play-pause') this.$refs.audioPlayer?.playPauseClick()
       else if (type === 'rewind') this.$refs.audioPlayer?.jumpBackwards()
       else if (type === 'fast-forward') this.$refs.audioPlayer?.jumpForward()
+    },
+    // The phone can start something by itself: from the car, with a headset, and the next book of a series.
+    // Bookmarks, casting and the way to the item's page have to follow what is playing, not what was opened in
+    // the app before.
+    followPlayingItem() {
+      const session = this.currentPlaybackSession
+      if (!session) return
+      if (this.isIos) {
+        if (session.libraryItemId) this.serverLibraryItemId = session.libraryItemId
+        return
+      }
+      this.serverLibraryItemId = this.sessionServerItemId
+      this.serverEpisodeId = (this.sessionServerItemId && session.episodeId) || null
     },
     showBookmarks() {
       this.showBookmarksModal = true
@@ -304,7 +329,7 @@ export default {
             if (!libraryItemId.startsWith('local')) {
               this.serverLibraryItemId = libraryItemId
             } else {
-              this.serverLibraryItemId = serverLibraryItemId
+              this.serverLibraryItemId = serverLibraryItemId || this.sessionServerItemId
             }
             if (episodeId && !episodeId.startsWith('local')) {
               this.serverEpisodeId = episodeId
@@ -356,6 +381,8 @@ export default {
       }
     },
     playbackTimeUpdate(currentTime) {
+      // Another device keeps listening while the question is open: its buttons have to do what they say
+      if (this.showServerPositionModal) return
       this.$refs.audioPlayer?.seek(currentTime)
     },
     /**
@@ -416,6 +443,7 @@ export default {
      * Runs once per session each time the app comes to the front.
      */
     async onPlayStarted(startPosition) {
+      this.serverPositionAskedFor = null // playing on from here is an answer as well
       const session = this.currentPlaybackSession
       if (!session || session.playMethod !== this.$constants.PlayMethod.LOCAL) return
       if (this.serverPositionCheckedFor === session.id) return
@@ -451,8 +479,9 @@ export default {
         tag: 'serverposition',
         message: `Position prompt shown: phone ${Math.round(phonePosition)}s (screen said ${Math.round(startPosition)}s), server ${Math.round(serverProgress.currentTime || 0)}s (phone is ${Math.round(phonePosition - (serverProgress.currentTime || 0))}s from the server). Server progress last updated ${new Date(serverProgress.lastUpdate).toISOString()}, this phone's saved progress last updated ${localLastUpdate ? new Date(localLastUpdate).toISOString() : 'never'} (item ${session.libraryItemId})`
       })
-      this.$refs.audioPlayer?.pause()
+      this.$refs.audioPlayer?.pauseWithoutSync()
       this.serverPositionPrompt = { serverTime: serverProgress.currentTime || 0, startTime: phonePosition, serverUpdatedAt: serverProgress.lastUpdate || 0, mediaProgress: serverProgress }
+      this.serverPositionAskedFor = session.id
       this.showServerPositionModal = true
     },
     /**
@@ -534,6 +563,7 @@ export default {
      */
     async socketReconnected() {
       if (!this.currentPlaybackSession) return
+      if (this.serverPositionAskedFor === this.currentPlaybackSession.id) return
       // dont update timestamps if player is playing
       if (this.$refs.audioPlayer?.isPlaying) return
 
@@ -552,6 +582,9 @@ export default {
      * if local item is open then fetch the server media progress and update if more recent
      */
     async deviceFocused(hasFocus) {
+      // The question is still open, or it was closed without an answer. This phone's position stays until the book
+      // plays on, and the newer one stays on the server.
+      if (this.currentPlaybackSession && this.serverPositionAskedFor === this.currentPlaybackSession.id) return
       if (hasFocus) this.serverPositionCheckedFor = null
       if (!this.currentPlaybackSession || !hasFocus) return
       // dont update timestamps if player is playing

@@ -18,6 +18,7 @@ import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.managers.SecureStorage
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.core.json.JsonReadFeature
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
@@ -114,6 +115,7 @@ class ApiHandler(var ctx:Context) {
 
   private var defaultClient = OkHttpClient()
   private var pingClient = OkHttpClient.Builder().callTimeout(3, TimeUnit.SECONDS).build()
+  private var shortClient = defaultClient.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
   private var jacksonMapper = jacksonObjectMapper().enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
   private var secureStorage = SecureStorage(ctx)
 
@@ -813,6 +815,11 @@ class ApiHandler(var ctx:Context) {
       errorObj.put("error", "Authentication failed")
       callback(errorObj)
     }
+  }
+
+  /** For a few values out of an answer. Null if there is none within 10 seconds, or the server says no. */
+  fun getJson(endpoint: String, cb: (JsonNode?) -> Unit) {
+    getRequest(endpoint, shortClient, null) { cb(if (it.has("error")) null else jacksonMapper.readTree(it.toString())) }
   }
 
   fun getCurrentUser(cb: (User?) -> Unit) {

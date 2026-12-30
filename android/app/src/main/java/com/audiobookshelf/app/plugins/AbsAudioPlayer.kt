@@ -117,6 +117,11 @@ class AbsAudioPlayer : Plugin() {
         override fun onPlaybackSpeedChanged(playbackSpeed:Float) {
           emit("onPlaybackSpeedChanged", playbackSpeed)
         }
+
+        override fun onPlayingNextInSeries(title: String) {
+          // Only shows a message. In the background it would come up when the app is opened again.
+          if (isInForeground) emit("onPlayingNextInSeries", title)
+        }
       })
 
       MediaEventManager.clientEventEmitter = playerNotificationService.clientEventEmitter
@@ -242,6 +247,7 @@ class AbsAudioPlayer : Plugin() {
         }
 
         Handler(Looper.getMainLooper()).post {
+          playerNotificationService.nextInSeries.cancel()
           Log.d(tag, "prepareLibraryItem: Preparing Local Media item ${jacksonMapper.writeValueAsString(it)}")
           val playbackSession = it.getPlaybackSession(episode, playerNotificationService.getDeviceInfo())
           if (startTimeOverride != null) {
@@ -270,6 +276,7 @@ class AbsAudioPlayer : Plugin() {
         return call.resolve(JSObject())
       }
     } else { // Play library item from server
+      playerNotificationService.nextInSeries.cancel()
       val playItemRequestPayload = playerNotificationService.getPlayItemRequestPayload(false)
       Handler(Looper.getMainLooper()).post {
         playerNotificationService.mediaProgressSyncer.stop {
@@ -309,7 +316,10 @@ class AbsAudioPlayer : Plugin() {
 
   @PluginMethod
   fun pausePlayer(call: PluginCall) {
+    // The app pauses to ask which position to keep: nothing is saved or sent before the answer
+    val skipSync = call.getBoolean("skipSync", false) == true
     Handler(Looper.getMainLooper()).post {
+      if (skipSync) playerNotificationService.mediaProgressSyncer.skipNextPauseSync()
       playerNotificationService.pause()
       call.resolve()
     }

@@ -218,6 +218,18 @@ object DeviceManager {
     return false
   }
 
+  /** True if the phone is on mobile data only. */
+  fun isOnCellular(ctx: Context): Boolean {
+    val connectivityManager =
+            ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val capabilities =
+            connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+                    ?: return false
+    return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+  }
+
   /**
    * Sets the last playback session.
    * @param playbackSession The playback session to set.

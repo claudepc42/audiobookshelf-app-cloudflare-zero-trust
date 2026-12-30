@@ -28,6 +28,7 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
   private var isAutoSleepTimer: Boolean = false // When timer was auto-set
   private var autoTimerDisabled: Boolean = false // Disable until out of auto timer period
   private var sleepTimerSessionId: String = ""
+  private var sessionStartedByItself: String = "" // see goOnWith
 
   /**
    * Gets the current time from the player notification service.
@@ -245,6 +246,29 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
 
     clearSleepTimer()
     playerNotificationService.clientEventEmitter?.onSleepTimerSet(0, false)
+  }
+
+  /**
+   * The book is over, and a timer for the end of its last chapter is over with it. The timer's own check
+   * only runs while something is playing, so it would stay on and start again with the next book.
+   * @return Boolean - true if there was such a timer: it's supposed to be quiet now.
+   */
+  fun handlePlaybackEnded(): Boolean {
+    if (!sleepTimerRunning || sleepTimerEndTime <= 0L) return false
+
+    Log.d(tag, "Playback ended, so the end of chapter sleep timer is over")
+    playerNotificationService.clientEventEmitter?.onSleepTimerEnded(getCurrentTime())
+    clearSleepTimer()
+    return true
+  }
+
+  /**
+   * The next book of a series is about to start by itself. Nobody has touched the phone, so a running timer
+   * goes on where it is instead of starting over at its full length.
+   * @param playbackSessionId String - the playback session ID of the next book.
+   */
+  fun goOnWith(playbackSessionId: String) {
+    sessionStartedByItself = playbackSessionId
   }
 
   /** Provides vibration feedback when resetting the sleep timer. */
@@ -520,9 +544,11 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     // If it hasn't changed OR the sleep timer is running then check reset the timer
     //   e.g. You set a manual sleep timer for 10 mins, then decide to change books, the sleep timer
     // will stay on and reset to 10 mins
-    if (sleepTimerSessionId == playbackSessionId || sleepTimerRunning) {
+    val goesOn = sessionStartedByItself == playbackSessionId
+    sessionStartedByItself = ""
+    if (!goesOn && (sleepTimerSessionId == playbackSessionId || sleepTimerRunning)) {
       checkShouldResetSleepTimer()
-    } else {}
+    }
     sleepTimerSessionId = playbackSessionId
 
     checkAutoSleepTimer()
