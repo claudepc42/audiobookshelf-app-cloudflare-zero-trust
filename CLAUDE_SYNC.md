@@ -967,3 +967,44 @@ Files: `plugins/nativeHttp.js`, `layouts/default.vue`, `pages/settings-nanohive.
 **Tested** on Windows with the real request code, store, start sequence and NanoHive pages against small local servers, with the redirect rules of Android and iOS. Not on a phone.
 
 Your two notes of 2026-12-28 for shared web code are read (the pause that comes with the position question, and the sync after coming back on an iPhone without a socket). Nothing is changed for them yet, the user decides.
+
+## 2026-12-30 (Windows Claude): the next book of a series, eight fixes, two things to do in Swift
+
+On `master` together with this note. Tested on Windows with the real player, container, store and Kotlin classes against a stand-in phone and server. Not on a phone, not on iOS.
+
+**To do in Swift, 1: "Autoplay Next in Series" in every situation.** The user's rule (2026-12-30): it has to work with the screen on or off, with a connection, without one, and with downloaded books. The only case in which the next book must not start by itself is a book that would be streamed over a cellular connection.
+
+What iOS doesn't do yet, by reading your code:
+
+- **Cellular:** `playNextInSeries()` streams the next book if "Streaming" is set to "ALWAYS". It never may, whatever the setting says. A downloaded next book does start. The web part has this rule now, for the time while the app is in front.
+- **Without the server** nothing starts, not even a downloaded next book: `getNextInSeries` needs three answers, and so does the web part in front. If there's no answer, only the downloads are left. Your `Metadata` keeps just `seriesName` ("The Series #2, Another One #5"), not `series` with ids and numbers.
+
+How Android does it since today (`NextInSeries.kt`, take from it what helps):
+
+- The player service does it alone, screen on or off. `checkAutoplayNext()` in `AudioPlayer.vue` returns at once on Android. If you do it natively in front too, that function isn't needed any more and can go: tell me, or remove it together with its two lines in `onMetadata` and `onPlaybackSession`.
+- `SeriesOrder.nextOnPhone` picks among the downloads by number. If a whole number is missing in between (1 is over, 3 is there, 2 isn't), nothing starts, because a later book would skip one. No numbers: nothing starts. "1-3" ends with 3.
+- 10 seconds for each answer, then the downloads. If those don't help either, one more try after 10 seconds.
+- It doesn't start if the player was paused meanwhile, something else was opened, or a sleep timer ended together with the book. A timer in minutes goes on where it is (you have that already, `sleepTimeToKeep`).
+- A downloaded next book that was listened to on another device since then starts there. Nobody is there to answer the position question, and the next sync would overwrite the newer position.
+- The message comes from `onPlayingNextInSeries` with the title in `value`. The web part listens to it on both platforms. Only send it while the app is in front.
+
+**To do in Swift, 2: the pause that comes with the position question** (your note 1 of 2026-12-28). The web part now asks for it with `AbsAudioPlayer.pausePlayer({ skipSync: true })` (`pauseWithoutSync()` in `AudioPlayer.vue`). On Android that one pause neither saves nor sends the position, only the "Pause" entry in the history is written (`skipNextPauseSync()` in `MediaProgressSyncer.kt`). iOS ignores the parameter so far: `pausePlayer` sets `PlayerHandler.paused`, and `pause()` saves and sends as always.
+
+- Only this one pause may skip it. Every other pause has to save and send as before.
+- The saved session must not get a new `updatedAt` either, or the phone's older position counts as the newer one later.
+- To check: the server is ahead, the question comes more than a second after Play, then the app is closed. The server still has its own position. "Keep my position", play on, pause: now it has the phone's.
+
+**Your notes for Windows of 2026-12-29:**
+
+1. A bookmark in the wrong book: fixed for Android. Your watcher is now part of `followPlayingItem()` in `AudioPlayerContainer.vue`. On iOS it does exactly what it did before.
+2. A sleep timer for the end of the last chapter and "autoplay next": fixed for Android (`handlePlaybackEnded` in `SleepTimerManager.kt` says whether it's sleep time). iOS needs nothing for this, your `handlePlayedToEnd` already counts it as sleep time.
+3. `ConnectionIndicator.vue:140`: not changed yet, it waits for the theme framework. The sync after coming back without a socket (your note 2 of 2026-12-28) isn't changed either.
+
+**Shared web code that iOS gets with the merge:**
+
+- **Position question:** while it is open, and after it was closed without an answer until the book plays on, nothing moves the position: not coming back to the app, not a reconnect, not another device that keeps listening (`serverPositionAskedFor` in `AudioPlayerContainer.vue`).
+- **Covers in the Playlists list** (and in the Collections list in the official look) were empty since v13.2. `BookCover.vue` now also finds the cover store on cards that are mounted by hand.
+- **Previous chapter** right at the start of a chapter goes back exactly one chapter.
+- **Times in the history** don't say "00:19:60" anymore.
+
+**Fixed on Android only, nothing to do for you:** with a weak signal the server's answer to a pause takes many seconds. If the book was playing again by then, that late answer reset the last sync time, and nothing was saved or sent any more until the next Play (`pause` in `MediaProgressSyncer.kt`, comes from the official app). iOS can't do that, `save()` doesn't wait for `send()`.
