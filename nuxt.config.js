@@ -12,7 +12,7 @@ export default {
 
   publicRuntimeConfig: {
     version: pkg.version,
-    cfztVersion: 'v13.2'
+    cfztVersion: 'v13.3'
   },
 
   head: {
