@@ -401,7 +401,11 @@ export default {
         var res = await AbsFileSystem.deleteTrackFromItem({ id: this.localLibraryItem.id, trackLocalFileId: this.selectedAudioTrack.localFileId, trackContentUrl: this.selectedAudioTrack.contentUrl })
         if (res && res.id) {
           this.$toast.success('Deleted track successfully')
+          // The list shows a copy of the tracks. The others stay in the order they are in there, which may not be saved yet
+          const order = this.audioTracksCopy.map((at) => at.localFileId)
           this.localLibraryItem = res
+          this.audioTracksCopy = this.audioTracks.map((at) => ({ ...at })).sort((a, b) => order.indexOf(a.localFileId) - order.indexOf(b.localFileId))
+          this.draggableUpdate()
         } else this.$toast.error('Failed to delete')
       }
     },

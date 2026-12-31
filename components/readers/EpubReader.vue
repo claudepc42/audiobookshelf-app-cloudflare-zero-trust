@@ -12,6 +12,7 @@
 
 <script>
 import ePub from 'epubjs'
+import { oneSwipeOnePage } from '@/assets/ebooks/oneSwipe.js'
 
 export default {
   props: {
@@ -345,6 +346,9 @@ export default {
             let snapWidth = this.layout.pageWidth * this.layout.divisor
             return left % snapWidth !== 0
           }
+
+          // A swipe turns one page, however long and quick it is
+          oneSwipeOnePage(reader.rendition.manager.snapper)
         })
 
         reader.rendition.on('rendered', (section, view) => {

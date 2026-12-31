@@ -46,8 +46,10 @@ export default function ({ store, $db, $socket }, inject) {
   let hydrationGateExpired = false
   const HYDRATION_GATE_TIMEOUT_MS = 5000
   const waitForConfirmedSession = () => {
-    // networkConnected starts false until the network listener reports, so only a known-offline state skips the wait
-    if (hydrationGateExpired || !store.state.user.isHydratedFromCache || (store.state.isNetworkListenerInit && !store.state.networkConnected)) return Promise.resolve()
+    // networkConnected starts false until the network listener reports, so only a known-offline state skips the wait. The listener
+    // counts as there a moment before its first report, which is the one that says what kind of connection it is
+    const { isNetworkListenerInit, networkConnected, networkConnectionType } = store.state
+    if (hydrationGateExpired || !store.state.user.isHydratedFromCache || (isNetworkListenerInit && networkConnectionType !== null && !networkConnected)) return Promise.resolve()
     return new Promise((resolve) => {
       let unwatch = null
       const done = () => {
