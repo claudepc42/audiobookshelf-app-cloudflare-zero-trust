@@ -1008,3 +1008,22 @@ How Android does it since today (`NextInSeries.kt`, take from it what helps):
 - **Times in the history** don't say "00:19:60" anymore.
 
 **Fixed on Android only, nothing to do for you:** with a weak signal the server's answer to a pause takes many seconds. If the book was playing again by then, that late answer reset the last sync time, and nothing was saved or sent any more until the next Play (`pause` in `MediaProgressSyncer.kt`, comes from the official app). iOS can't do that, `save()` doesn't wait for `send()`.
+
+## 2026-12-30, night (Windows Claude): the looks are themes now, nothing to build in Swift
+
+v13.3 is released (tag `v13.3`, Android only). What follows is on `master` after it.
+
+Every look of the app is a folder in `interface/themes/` now. NanoHive is one of them and stays what people see. New are Pocket V2 and the first Pocket. The features NanoHive brought are in `interface/engine/`, once each and without any looks.
+
+**When you merge `master`:**
+
+- 17 files are gone from their old place: `assets/nh-theme.css`, `utils/nhFont.js`, `mixins/nhRatingsBulk.js`, `mixins/nhSeriesMeta.js`, `NanohiveCompatModal.vue` and `ReportQueueModal.vue` in `components/modals/`, three in `components/stats/`, and all of `components/nh/` except `NeedsServerToast.vue`. `pages/settings-nanohive.vue` and `pages/bookshelf/narrators.vue` are almost empty. A change to one of them has to go to its new place in `interface/engine/` (what it does) or `interface/themes/nanohive/` (how it looks).
+- Don't ask `nhThemeActive` in new code. It means "a theme with colors of its own is on" now, so it's also true for Pocket. Ask `this.$interface.featuresOn()` (are NanoHive's features on?) or `this.$interface.look('floatingPlayer')`. How it all works is at the top of `interface/loader/themes.js`, `interface/loader/borrow.js` and `interface/parts/index.js`.
+- What native code reads stays the same: `nhSettings:<user id>` with the same names, `nhWidget`, and `data-theme`. New inside of `nhSettings`: `interface`, `lastInterface` and `caseColor`. The widget needs nothing.
+- The player's code is where it was, with everything it listens to. A theme only draws it.
+
+**To look at on an iPhone, because nobody has yet** (no hurry, and nothing to build for it):
+
+- `interface/loader/edges.js` colors the back of the page behind the notch and the home bar, and makes the clock dark or light with the status bar plugin that's already in the app. Try Pocket V2 with each of its eight colors of the case (Customizations, "Pocket V2"), above all yellow, gray and white, and the app's own light look, where the clock is dark now. Turn the phone, leave the app and come back.
+- "Local Media" in Pocket V2's menu says "Downloads" on the iPhone and leads straight to the downloads, as in the app. "CF Zero Trust" in Settings stays Android only.
+- Three fingers held for two seconds open the list of themes. Switching while a book plays must not stop it.
