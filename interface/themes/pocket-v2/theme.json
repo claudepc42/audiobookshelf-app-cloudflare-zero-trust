@@ -1,0 +1,8 @@
+{
+  "name": "Pocket V2",
+  "partsList": 3,
+  "base": "official",
+  "elsewhere": ["player-mini", "background"],
+  "options": ["caseColor"],
+  "look": { "plainShelves": true, "twoColumns": true, "ownColors": true }
+}

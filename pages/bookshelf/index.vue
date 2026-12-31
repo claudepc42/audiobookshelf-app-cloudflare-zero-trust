@@ -10,17 +10,12 @@
     </transition>
 
     <div class="w-full" :class="{ 'pb-3': altViewEnabled }">
-      <div v-if="nhThemeActive && !currentLibraryIsPodcast" id="nh-welcome" class="px-5 pb-3" style="padding-top: 15px">
-        <!-- NH source uses a muted gray (--nh-muted-2) here; whether it
-             follows the accent color instead is a user toggle (Nano Hive
-             Customizations > Greeting Label Uses Accent Color). -->
-        <p class="text-xs tracking-widest" :style="{ color: nhSettings.greetingUsesAccent ? 'var(--nh-amber)' : 'var(--nh-muted-2)', textTransform: 'uppercase', letterSpacing: '0.12em' }">{{ greetingLine }}</p>
-        <h2 class="mt-1 text-2xl font-medium leading-tight" style="font-family: var(--nh-serif); color: var(--nh-text-1)">Welcome back, {{ username }}</h2>
-      </div>
-      <nh-hero-carousel v-if="nhThemeActive && nhSettings.showHeroCarousel" :slides="continueListeningItems" :advance-seconds="nhSettings.carouselTiming" @slide-removed="onHeroSlideRemoved" />
-      <nh-recent-series-shelf v-if="showRecentSeriesShelf" />
-      <nh-rate-finished-shelf v-if="nhThemeActive && !currentLibraryIsPodcast" />
-      <template v-for="(shelf, index) in displayShelves">
+      <theme-part name="greeting" />
+      <theme-part name="in-progress" />
+      <theme-part name="recent-series" />
+      <theme-part name="rate-finished" />
+      <theme-part name="shelves" />
+      <template v-for="(shelf, index) in $interface.draws('shelves') ? [] : displayShelves">
         <bookshelf-shelf :key="shelf.id" :label="getShelfLabel(shelf)" :entities="shelf.entities" :type="shelf.type" :style="{ zIndex: displayShelves.length - index }" />
       </template>
     </div>
@@ -147,111 +142,18 @@ export default {
     currentLibraryMediaType() {
       return this.$store.getters['libraries/getCurrentLibraryMediaType']
     },
-    currentLibraryIsPodcast() {
-      return this.currentLibraryMediaType === 'podcast'
-    },
     altViewEnabled() {
       return this.$store.getters['getAltViewEnabled']
     },
     attemptingConnection() {
       return this.$store.state.attemptingConnection
     },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
-    },
-    nhSettings() {
-      return this.$store.state.nhSettings
-    },
-    // NH source: enhancements.js manageRecentSeries() gate (line 1832) — shown
-    // whenever the custom shelf is enabled and not stock-series/explicitly hidden.
-    showRecentSeriesShelf() {
-      return this.nhThemeActive && !this.currentLibraryIsPodcast && this.nhSettings.showCustomRecentSeries && this.nhSettings.customSeriesCards !== false && !this.nhSettings.hideHomeRecentSeries
-    },
-    username() {
-      return this.$store.state.user.user?.username || ''
-    },
-    greetingLine() {
-      const hour = new Date().getHours()
-      const time = hour < 12 ? this.$strings.LabelGoodMorning : hour < 17 ? this.$strings.LabelGoodAfternoon : this.$strings.LabelGoodEvening
-      const day = new Intl.DateTimeFormat(this.$languageCodes.current, { weekday: 'long' }).format(new Date())
-      return `${day} · ${time}`
-    },
+    // Which shelves are shown, and in which order. NanoHive's features change that, see interface/borrowed
     displayShelves() {
-      if (!this.nhThemeActive) return this.shelves
-
-      // NH source: enhancements.js continueReadingMode — 'combine' folds the
-      // continue-listening AND continue-reading (ebooks) shelves into the hero
-      // carousel (default; enhancements.js:2604-2636 explicitly concats both),
-      // 'separate' keeps them as their own shelves, 'hidden' drops both entirely
-      // (enhancements.js:2606, the continue-reading hide check runs unconditionally,
-      // not just in combine mode).
-      let list = this.nhSettings.continueReadingMode === 'separate' ? this.shelves : this.shelves.filter((s) => s.id !== 'continue-listening' && s.id !== 'continue-reading')
-
-      // NH source: enhancements.js applySettings() shelf title matching (lines 204-210).
-      // NH itself matches primarily by a stable shelf id, only falling back to
-      // English/Polish title-substring guessing when no id match exists (its comment:
-      // "the id is the same string in every language"). getShelfOrderKey() below does
-      // the equivalent for us via shelf.labelStringKey (ABS's own locale-independent
-      // string key), which is more reliable than an id lookup since it's guaranteed
-      // present on every stock home shelf, not just a subset.
-      // Recent Series: hidden whenever hideHomeRecentSeries is set, OR whenever the
-      // synthetic expanded shelf is showing in its place (showCustomRecentSeries &&
-      // customSeriesCards !== false) — same combined condition as source, so the
-      // native and custom shelves never both render at once.
-      const s = this.nhSettings
-      const hideRecentSeries = s.hideHomeRecentSeries || (s.showCustomRecentSeries && s.customSeriesCards !== false)
-      list = list.filter((shelf) => {
-        const key = this.getShelfOrderKey(shelf)
-        if (s.hideHomeRecentlyAdded && key === 'recently-added') return false
-        if (hideRecentSeries && key === 'recent-series') return false
-        if (s.hideHomeContinueSeries && key === 'continue-series') return false
-        if (s.hideHomeListenAgain && key === 'listen-again') return false
-        if (s.hideHomeDiscover && key === 'discover') return false
-        if (s.hideHomeNewAuthors && key === 'new-authors') return false
-        return true
-      })
-
-      // NH source: enhancements.js homeOrder (line 68) — reorders the known
-      // home sections; any shelf not in homeOrder (or not a recognized
-      // section, e.g. a genre shelf) keeps its original relative position,
-      // appended after the ordered ones (stable sort, order.indexOf === -1 -> Infinity).
-      const order = Array.isArray(s.homeOrder) ? s.homeOrder : []
-      if (order.length) {
-        list = list
-          .map((shelf, i) => ({ shelf, i, key: this.getShelfOrderKey(shelf) }))
-          .sort((a, b) => {
-            const ai = a.key ? order.indexOf(a.key) : -1
-            const bi = b.key ? order.indexOf(b.key) : -1
-            const av = ai === -1 ? Infinity : ai
-            const bv = bi === -1 ? Infinity : bi
-            if (av !== bv) return av - bv
-            return a.i - b.i
-          })
-          .map((x) => x.shelf)
-      }
-
-      return list
-    },
-    continueListeningItems() {
-      if (this.nhThemeActive && this.nhSettings.continueReadingMode !== 'combine') return []
-      const listeningShelf = this.shelves.find((s) => s.id === 'continue-listening')
-      const readingShelf = this.shelves.find((s) => s.id === 'continue-reading')
-      const combined = [...(listeningShelf?.entities || []), ...(readingShelf?.entities || [])]
-      // NH source: enhancements.js:2637 — combined cards capped at 10.
-      return combined.slice(0, 10)
+      return this.shelves
     }
   },
   methods: {
-    // The hero carousel already made the real API call (remove-from-continue-
-    // listening or a full progress reset) — this just keeps the shelf data
-    // that continueListeningItems is computed from in step with the server,
-    // same as NH's own nhHeroDropped/localStorage-cache-invalidation pattern.
-    onHeroSlideRemoved(itemId) {
-      this.shelves = this.shelves.map((shelf) => {
-        if (shelf.id !== 'continue-listening' && shelf.id !== 'continue-reading') return shelf
-        return { ...shelf, entities: shelf.entities.filter((e) => e.id !== itemId) }
-      })
-    },
     getShelfLabel(shelf) {
       if (shelf.labelStringKey && this.$strings[shelf.labelStringKey]) return this.$strings[shelf.labelStringKey]
       return shelf.label

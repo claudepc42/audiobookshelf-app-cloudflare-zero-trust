@@ -1,0 +1,7 @@
+{
+  "name": "NanoHive",
+  "partsList": 3,
+  "base": "official",
+  "look": { "plainShelves": true, "twoColumns": true, "ownColors": true, "floatingPlayer": true },
+  "options": ["accentColor", "baseTheme", "mainFont", "fontScale", "drawerFontScale", "nhGlassEffect", "nhGlassEffectSlots", "cinematicBg", "colorizeLogo", "greetingUsesAccent", "finishedBadgeUsesAccent", "carouselTiming", "customSeriesCards"]
+}

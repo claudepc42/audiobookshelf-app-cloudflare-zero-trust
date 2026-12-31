@@ -41,31 +41,24 @@
         </template>
       </div>
       <div class="absolute bottom-0 left-0 w-full py-6 px-6 text-fg">
-        <!-- NH UI Glass Effect Tuner (dev tool) -->
-        <button
-          v-if="nhThemeActive"
-          class="w-full flex items-center gap-2 rounded-xl mb-4 px-3"
-          style="height: 38px; background: rgba(224,194,122,0.10); border: 1px solid rgba(224,194,122,0.25); color: #e0c27a"
-          @click="openDevPanel"
-        >
-          <span class="material-symbols" style="font-size: 1rem">tune</span>
-          <span style="font-size: 0.8rem; font-weight: 600">{{ $strings.ButtonNhGlassTuner }}</span>
-        </button>
-        <!-- NanoHive / Stock UI toggle -->
+        <!-- The words open the list of themes, the switch turns all of them off and on again -->
         <div class="mb-4 flex items-center justify-between px-1">
-          <div class="flex items-center gap-1.5">
-            <span class="text-xs" :class="nhThemeActive ? 'text-fg' : 'text-fg-muted'">NanoHive</span>
-          </div>
+          <button type="button" class="flex items-center gap-0.5" @click="$interface.openThemeList()">
+            <span class="text-xs" :class="$interface.customOn() ? 'text-fg' : 'text-fg-muted'">{{ $strings.LabelCustomThemes }}</span>
+            <span class="material-symbols text-fg-muted" style="font-size: 1rem">chevron_right</span>
+          </button>
           <button
             type="button"
-            :aria-label="nhThemeActive ? 'Switch to stock UI' : 'Switch to NanoHive UI'"
+            role="switch"
+            :aria-checked="String($interface.customOn())"
+            :aria-label="$strings.LabelCustomThemes"
             class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors duration-200 focus:outline-none"
-            :class="nhThemeActive ? 'bg-fg/70' : 'bg-fg-muted/30'"
-            @click="toggleNhTheme"
+            :class="$interface.customOn() ? 'bg-fg/70' : 'bg-fg-muted/30'"
+            @click="$interface.switchCustom()"
           >
             <span
               class="pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full shadow transition-transform duration-200"
-              :class="nhThemeActive ? 'translate-x-[18px] bg-secondary' : 'translate-x-0.5 bg-fg-muted'"
+              :class="$interface.customOn() ? 'translate-x-[18px] bg-secondary' : 'translate-x-0.5 bg-fg-muted'"
             />
           </button>
         </div>
@@ -203,15 +196,11 @@ export default {
           text: this.$strings.HeaderAccount,
           to: '/account'
         })
-        if (!this.nhThemeActive || !this.nhSettings.hideRailStats) {
-          // NH source (enhancements.js RAIL_ICONS, line 993) remaps stats to
-          // 'bar_chart'; stock theme keeps ABS's native 'equalizer'.
-          items.push({
-            icon: this.nhThemeActive ? 'bar_chart' : 'equalizer',
-            text: this.$strings.ButtonUserStats,
-            to: '/stats'
-          })
-        }
+        items.push({
+          icon: 'equalizer',
+          text: this.$strings.ButtonUserStats,
+          to: '/stats'
+        })
       }
 
       if (this.$platform !== 'ios') {
@@ -234,14 +223,6 @@ export default {
         text: this.$strings.HeaderSettings,
         to: '/settings'
       })
-
-      if (this.nhThemeActive) {
-        items.push({
-          icon: 'tune',
-          text: this.$strings.ButtonNhCustomizations,
-          to: '/settings-nanohive'
-        })
-      }
 
       items.push({
         icon: 'bug_report',
@@ -276,21 +257,9 @@ export default {
     },
     currentRoutePath() {
       return this.$route.path
-    },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
-    },
-    nhSettings() {
-      return this.$store.state.nhSettings
     }
   },
   methods: {
-    openDevPanel() {
-      this.show = false
-      this.$nextTick(() => {
-        this.$eventBus.$emit('open-nh-dev-panel')
-      })
-    },
     async clickAction(action) {
       await this.$hapticsImpact()
       if (action === 'logout') {
@@ -338,11 +307,6 @@ export default {
 
       // Close side drawer
       this.show = false
-    },
-    async toggleNhTheme() {
-      // Restores the stock theme when turning off; the saved flag is what boot reads back
-      await this.$store.dispatch('setNhThemeEnabled', !this.nhThemeActive)
-      await this.$store.dispatch('saveNhSettings')
     },
     touchstart(e) {
       this.touchEvent = new TouchEvent(e)

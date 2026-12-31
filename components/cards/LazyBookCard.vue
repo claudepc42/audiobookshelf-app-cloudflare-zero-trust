@@ -54,24 +54,10 @@
     </div>
 
     <!-- No progress shown for collapsed series in library -->
-    <div v-if="!collapsedSeries && (!isPodcast || recentEpisode) && !(nhThemeActive && itemIsFinished)" class="absolute bottom-0 left-0 h-1 max-w-full z-10 rounded-b box-shadow-progressbar" :class="itemIsFinished ? 'bg-success' : 'bg-yellow-400'" :style="{ width: width * userProgressPercent + 'px' }"></div>
+    <div v-if="!collapsedSeries && (!isPodcast || recentEpisode) && !$interface.draws('finished-mark', { finished: itemIsFinished })" class="absolute bottom-0 left-0 h-1 max-w-full z-10 rounded-b box-shadow-progressbar" :class="itemIsFinished ? 'bg-success' : 'bg-yellow-400'" :style="{ width: width * userProgressPercent + 'px' }"></div>
 
-    <!-- NH source: core.js lines 335-348 — finished books get a frosted checkmark
-         badge instead of a full-width progress bar, which carries no information
-         once a book is done. -->
-    <div v-if="nhThemeActive && itemIsFinished && !collapsedSeries" class="nh-finished-badge absolute z-10 flex items-center justify-center">
-      <span class="material-symbols" :style="finishedBadgeUsesAccent ? { color: 'var(--nh-amber)' } : {}">check</span>
-    </div>
-
-    <!-- NH source: nhCrPaint (enhancements.js:5758-5804), card rating badge -->
-    <div v-if="cardRating" class="nh-card-rating">
-      <span class="nh-cr-stars">
-        <span>★★★★★</span>
-        <span class="nh-cr-fill" :style="{ width: (Math.max(0, Math.min(5, cardRating.avg)) / 5) * 100 + '%' }">★★★★★</span>
-      </span>
-      <span class="nh-cr-num">{{ Number(cardRating.avg.toFixed(1)) }}</span>
-      <span class="nh-cr-n">({{ cardRating.n }})</span>
-    </div>
+    <theme-part name="finished-mark" :of="{ place: 'card', finished: itemIsFinished && !collapsedSeries }" />
+    <theme-part name="rating-mark" :of="ratedAs" />
 
     <!-- Downloaded icon -->
     <div v-if="showHasLocalDownload" class="absolute right-0 top-0 z-20" :style="{ top: (isPodcast || (seriesSequence && showSequence) ? 1.75 : 0.375) * sizeMultiplier + 'rem', right: 0.375 * sizeMultiplier + 'rem', padding: `${0.1 * sizeMultiplier}rem ${0.25 * sizeMultiplier}rem` }">
@@ -114,11 +100,9 @@
 
 <script>
 import { Capacitor } from '@capacitor/core'
-import nhRatingsBulk from '@/mixins/nhRatingsBulk'
 import { retryImageLoad, rememberCover } from '@/plugins/imageRetry'
 
 export default {
-  mixins: [nhRatingsBulk],
   props: {
     index: Number,
     width: {
@@ -304,26 +288,8 @@ export default {
     itemIsFinished() {
       return !!this.userProgress?.isFinished
     },
-    nhThemeActive() {
-      return this.store.state.nhThemeActive
-    },
-    finishedBadgeUsesAccent() {
-      return this.store.state.nhSettings.finishedBadgeUsesAccent
-    },
-    // NH source: nhCardRatings() gating (enhancements.js:5806-5808) + nhRatingsLibOn()
-    // (enhancements.js:164-168) — per-library override wins, else default is "on
-    // unless it's a podcast library".
-    ratingsEnabledForLibrary() {
-      const s = this.store.state.nhSettings
-      if (!this.store.getters.nhServerFeaturesOn) return false
-      if (s.showRatings === false || s.showCardRatings === false) return false
-      const libs = s.ratingLibs && typeof s.ratingLibs === 'object' ? s.ratingLibs : {}
-      if (this.libraryId && Object.prototype.hasOwnProperty.call(libs, this.libraryId)) return libs[this.libraryId] !== false
-      return !this.isPodcast
-    },
-    cardRating() {
-      if (!this.nhThemeActive || !this.ratingsEnabledForLibrary) return null
-      return this.nhRatingAvgFor(this.libraryItemId)
+    ratedAs() {
+      return { place: 'card', book: this.libraryItemId, library: { id: this.libraryId, mediaType: this.mediaType } }
     },
     showError() {
       return this.isMissing || this.isInvalid
@@ -539,7 +505,6 @@ export default {
         this.setLocalLibraryItem(this.bookMount.localLibraryItem)
       }
     }
-    if (this.nhThemeActive && this.ratingsEnabledForLibrary) this.ensureNhRatingsBulk()
   }
 }
 </script>

@@ -4,6 +4,7 @@
   </div>
   <div v-else id="item-page" class="w-full h-full overflow-y-auto overflow-x-hidden relative bg-bg">
     <!-- cover -->
+    <theme-part name="book-cover">
     <div class="w-full flex justify-center relative">
       <div style="width: 0; transform: translateX(-50vw); overflow: visible">
         <div style="width: 150vw; overflow: hidden">
@@ -14,13 +15,11 @@
       </div>
       <div class="relative" @click="showFullscreenCover = true">
         <covers-book-cover :library-item="libraryItem" :width="coverWidth" :book-cover-aspect-ratio="bookCoverAspectRatio" no-bg raw />
-        <div v-if="!isPodcast && !(nhThemeActive && userIsFinished)" class="absolute bottom-0 left-0 h-1 z-10 box-shadow-progressbar" :class="userIsFinished ? 'bg-success' : 'bg-yellow-400'" :style="{ width: coverWidth * progressPercent + 'px' }"></div>
-        <!-- NH source: book-details.js #nh-finished-badge (lines 109-123) -->
-        <div v-if="nhThemeActive && !isPodcast && userIsFinished" id="nh-item-finished-badge" class="absolute z-10 flex items-center justify-center">
-          <span class="material-symbols" :style="finishedBadgeUsesAccent ? { color: 'var(--nh-amber)', textShadow: '0 0 10px var(--nh-amber-shadow)' } : {}">check</span>
-        </div>
+        <div v-if="!isPodcast && !$interface.draws('finished-mark', { finished: userIsFinished })" class="absolute bottom-0 left-0 h-1 z-10 box-shadow-progressbar" :class="userIsFinished ? 'bg-success' : 'bg-yellow-400'" :style="{ width: coverWidth * progressPercent + 'px' }"></div>
+        <theme-part name="finished-mark" />
       </div>
     </div>
+    </theme-part>
 
     <div class="relative">
       <!-- background gradient -->
@@ -31,6 +30,7 @@
 
       <div class="relative z-10 px-3 py-4">
         <!-- title -->
+        <theme-part name="book-title">
         <div class="text-center mb-2">
           <div class="flex items-center justify-center">
             <h1 class="text-xl font-semibold">{{ title }}</h1>
@@ -39,7 +39,9 @@
           </div>
           <p v-if="subtitle" class="text-fg text-base">{{ subtitle }}</p>
         </div>
+        </theme-part>
 
+        <theme-part name="book-warning">
         <div v-if="hasLocal" class="mx-1">
           <div v-if="currentServerConnectionConfigId && !isLocalMatchingServerAddress" class="w-full rounded-md bg-warning/10 border border-warning p-4">
             <p class="text-sm">{{ $getString('MessageMediaLinkedToADifferentServer', [localLibraryItem.serverAddress]) }}</p>
@@ -51,9 +53,11 @@
             <p class="text-sm">Media is linked to a different server connection config. Downloaded User Id: {{ localLibraryItem.serverUserId }}. Downloaded Server Address: {{ localLibraryItem.serverAddress }}. Currently connected User Id: {{ user.id }}. Currently connected server address: {{ currentServerAddress }}.</p>
           </div>
         </div>
+        </theme-part>
 
         <!-- action buttons -->
         <div class="col-span-full">
+          <theme-part name="book-actions">
           <div v-if="showPlay || showRead" class="flex mt-4 -mx-1">
             <ui-btn v-if="showPlay" color="success" class="flex items-center justify-center flex-grow mx-1" :loading="playerIsStartingForThisMedia" :padding-x="4" @click="playClick">
               <span class="material-symbols text-2xl fill">{{ playerIsPlaying ? 'pause' : 'play_arrow' }}</span>
@@ -69,29 +73,23 @@
             <ui-btn color="primary" class="flex items-center justify-center mx-1" :padding-x="2" @click="moreButtonPress">
               <span class="material-symbols text-2xl">more_vert</span>
             </ui-btn>
-            <!-- NH source: NH_BOOK_SITES / injectBookSites() (enhancements.js:3118-3253), values ported exactly -->
-            <span v-if="nhThemeActive && !isPodcast && bookSiteLinks.length" class="nh-bs-row flex items-center mx-1">
-              <a v-for="site in bookSiteLinks" :key="site.id" :href="site.url" target="_blank" rel="noopener noreferrer" :title="`Find on ${site.name}`" class="nh-bs-btn flex items-center justify-center">
-                <span v-if="site.hasLogo" class="nh-bs-logo" :style="{ '--nh-bs-logo': `url(/booksites/${site.id}.png)` }" />
-                <span v-else class="nh-bs-letter">{{ site.letter }}</span>
-              </a>
-            </span>
+            <theme-part name="lookup" />
           </div>
           <ui-btn v-else-if="isMissing" color="error" :padding-x="4" small class="mt-4 flex items-center justify-center w-full" @click="clickMissingButton">
             <span class="material-symbols">error</span>
             <span class="px-1 text-base">{{ $strings.LabelMissing }}</span>
           </ui-btn>
+          </theme-part>
 
+          <theme-part name="book-progress">
           <div v-if="!isPodcast && progressPercent > 0" class="px-4 py-2 bg-primary text-sm font-semibold rounded-md text-fg mt-4 text-center">
             <p>{{ $strings.LabelYourProgress }}: {{ Math.round(progressPercent * 100) }}%</p>
             <p v-if="!useEBookProgress && !userIsFinished" class="text-fg-muted text-xs">{{ $getString('LabelTimeRemaining', [$elapsedPretty(userTimeRemaining)]) }}</p>
             <p v-else-if="userIsFinished" class="text-fg-muted text-xs">{{ $strings.LabelFinished }} {{ $formatDate(userProgressFinishedAt) }}</p>
           </div>
+          </theme-part>
 
-          <!-- NH source: community ratings widget, anchored directly under the Play/Read
-               row (book-details.js nhRtMaintain(), lines 1243-1292). Renders nothing if
-               the server has no NanoHive backend behind it. -->
-          <nh-ratings-widget v-if="nhThemeActive && !isPodcast && serverLibraryItemId && nhRatingsEnabledHere" :item-key="serverLibraryItemId" />
+          <theme-part name="ratings" />
         </div>
 
         <div v-if="downloadItem" class="py-3">
@@ -108,6 +106,7 @@
              before Tags — the same place NH's own fallback order lands anything it
              doesn't explicitly recognize. Publisher/Size/Language were missing from
              this app's metadata grid entirely and are added here. -->
+        <theme-part name="book-facts">
         <div id="metadata" class="grid gap-2 my-2" style>
           <div v-if="narrators?.length" class="text-fg-muted uppercase text-sm">{{ $strings.LabelNarrators }}</div>
           <div v-if="narrators?.length" class="text-sm">
@@ -168,40 +167,12 @@
             </template>
           </div>
         </div>
+        </theme-part>
 
-        <!-- NH source: nhBdDates() (book-details.js:636-729). Finished date edits via
-             ABS's own native PATCH /api/me/progress (always available). Started date
-             has no ABS equivalent — ABS silently ignores attempts to write it (NH's own
-             comment: "verified five ways") — so it needs NH's /_nh/api/dates backend to
-             be editable at all; falls back to plain read-only display when that backend
-             isn't there (only becomes an <input> once a successful fetch confirms it is). -->
-        <div v-if="nhThemeActive && !isPodcast && (startedAtDisplay || userProgressFinishedAt)" id="nh-bd-dates">
-          <div v-if="startedAtDisplay" class="nh-bd-dt">
-            <span class="nh-bd-dt-l">Started</span>
-            <span v-if="!datesBackendReady || !nhServerOn" class="nh-bd-dt-v">{{ $formatDate(startedAtDisplay) }}</span>
-            <span v-else class="nh-date-wrap">
-              <input type="date" class="nh-bd-dt-inp" :class="{ 'nh-bd-dt-saving': savingStartedAt }" :value="isoDate(startedAtDisplay)" @change="onStartedAtChange" />
-              <span class="nh-date-ico" />
-            </span>
-          </div>
-          <div v-if="userProgressFinishedAt" class="nh-bd-dt">
-            <span class="nh-bd-dt-l">Finished</span>
-            <span class="nh-date-wrap">
-              <input type="date" class="nh-bd-dt-inp" :class="{ 'nh-bd-dt-saving': savingFinishedAt }" :value="isoDate(userProgressFinishedAt)" @change="onFinishedAtChange" />
-              <span class="nh-date-ico" />
-            </span>
-          </div>
-        </div>
+        <theme-part name="dates" />
+        <theme-part name="report" />
 
-        <!-- NH source: nhReportLink() (book-details.js:886-913) — fallback standalone
-             link form (NH's preferred form injects into the 3-dot menu; not attempted
-             here since it targets ABS's own web-client menu markup, not this app's). -->
-        <button v-if="nhThemeActive && nhServerOn && !isPodcast && serverLibraryItemId" id="nh-rp-link" type="button" @click="showReportModal = true">
-          <span class="material-symbols">flag</span>
-          {{ reportStrings.menu }}
-        </button>
-        <nh-report-problem-modal v-if="showReportModal" :item-id="serverLibraryItemId" :title="title" @close="showReportModal = false" />
-
+        <theme-part name="book-text">
         <div v-if="description" class="w-full py-2">
           <div ref="description" class="default-style less-spacing text-sm text-justify whitespace-pre-line font-light" :class="{ 'line-clamp-4': !showFullDescription }" style="hyphens: auto">{{ description }}</div>
 
@@ -210,6 +181,7 @@
             <span class="material-symbols !align-middle text-base -mt-px">{{ showFullDescription ? 'arrow_drop_up' : 'arrow_drop_down' }}</span>
           </div>
         </div>
+        </theme-part>
 
         <!-- tables -->
         <tables-podcast-episodes-table v-if="isPodcast" :library-item="libraryItem" :local-library-item-id="localLibraryItemId" :episodes="episodes" :local-episodes="localLibraryItemEpisodes" :is-local="isLocal" />
@@ -241,7 +213,6 @@ import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem, AbsDownloader } from '@/plugins/capacitor'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import cellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
-import { NH_BOOK_SITES, NH_BOOK_SITE_LOGOS, nhReportStrings, nhRatingsLibOn } from '@/store/index'
 
 export default {
   async asyncData({ store, params, redirect, app, query }) {
@@ -288,12 +259,7 @@ export default {
       descriptionClamped: false,
       showFullDescription: false,
       episodeStartingPlayback: null,
-      startingDownload: false,
-      showReportModal: false,
-      startedAtOverride: null,
-      datesBackendReady: false,
-      savingStartedAt: false,
-      savingFinishedAt: false
+      startingDownload: false
     }
   },
   mixins: [cellularPermissionHelpers, savedPageRefresh],
@@ -398,67 +364,6 @@ export default {
     publishedYear() {
       return this.mediaMetadata.publishedYear
     },
-    // The ratings switch, the admin's lock (which forces showRatings off) and the library's own
-    // setting, same as every other ratings surface
-    nhRatingsEnabledHere() {
-      const s = this.$store.state.nhSettings
-      if (!this.$store.getters.nhServerFeaturesOn) return false
-      if (s.showRatings === false) return false
-      const library = this.$store.state.libraries.libraries.find((l) => l.id === this.libraryItem?.libraryId)
-      return nhRatingsLibOn(s.ratingLibs, library)
-    },
-    // False when this server has no NanoHive backend, or the user turned the server features off
-    nhServerOn() {
-      return this.$store.getters.nhServerFeaturesOn
-    },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
-    },
-    finishedBadgeUsesAccent() {
-      return this.$store.state.nhSettings.finishedBadgeUsesAccent
-    },
-    nhSettings() {
-      return this.$store.state.nhSettings
-    },
-    reportStrings() {
-      return nhReportStrings(this.$languageCodes?.current)
-    },
-    startedAtDisplay() {
-      return this.startedAtOverride || this.userItemProgress?.startedAt || 0
-    },
-    // NH source: nhBookSitesDefault() (enhancements.js:3150-3159) — Goodreads plus
-    // the biggest local book community for the interface language, preferring a
-    // real local site (Lubimyczytać, Babelio…) over that language's Amazon store.
-    bookSitesDefault() {
-      const lang = (this.$languageCodes?.current || 'en').split('-')[0].toLowerCase()
-      const forLang = NH_BOOK_SITES.filter((s) => s.langs.indexOf(lang) !== -1)
-      const local = forLang.filter((s) => s.id.indexOf('amazon') !== 0)[0] || forLang[0]
-      const ids = ['goodreads']
-      if (local) ids.push(local.id)
-      return ids
-    },
-    // [] is a deliberate "show none" choice, distinct from not-yet-customized (null).
-    bookSitesSelected() {
-      const v = this.nhSettings.bookSites
-      return Array.isArray(v) ? v : this.bookSitesDefault
-    },
-    bookSiteQuery() {
-      const authorNames = this.podcastAuthor || this.bookAuthors?.map((a) => a.name).join(', ') || ''
-      return [this.title, this.subtitle, authorNames].filter(Boolean).join(' ')
-    },
-    bookSiteLinks() {
-      const q = encodeURIComponent(this.bookSiteQuery)
-      return this.bookSitesSelected
-        .map((id) => NH_BOOK_SITES.find((s) => s.id === id))
-        .filter(Boolean)
-        .map((site) => ({
-          id: site.id,
-          name: site.name,
-          url: site.url + q,
-          hasLogo: NH_BOOK_SITE_LOGOS.indexOf(site.id) !== -1,
-          letter: site.name.charAt(0).toUpperCase()
-        }))
-    },
     publisher() {
       return this.mediaMetadata.publisher
     },
@@ -486,7 +391,7 @@ export default {
     description() {
       const raw = this.mediaMetadata.description || ''
       if (!raw) return ''
-      // Same DOMParser + textContent pattern as HeroCarousel.vue's itemDescription() —
+      // Same DOMParser + textContent pattern as interface/engine/in-progress.js's plainText() —
       // consumes any embedded HTML (stray <p> tags, or a malicious <img onerror=...>
       // payload) as inert structure instead of live markup. whitespace-pre-line on the
       // rendering element (below) preserves literal newlines textContent keeps intact.
@@ -636,56 +541,6 @@ export default {
     }
   },
   methods: {
-    isoDate(ms) {
-      if (!ms) return ''
-      const d = new Date(ms)
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    },
-    // NH source: nhBdLoadStarted() (book-details.js:616-628) — probing this also
-    // doubles as the "is the NH backend even there" check that gates whether the
-    // started-date field renders as an editable <input> at all.
-    async fetchStartedDate() {
-      if (!this.nhThemeActive || !this.nhServerOn || this.isPodcast || !this.serverLibraryItemId) return
-      try {
-        const res = await this.$nativeHttp.get('/_nh/api/dates')
-        this.datesBackendReady = true
-        const rec = res?.items?.[this.serverLibraryItemId]
-        if (rec?.startedAt) this.startedAtOverride = rec.startedAt
-      } catch (e) {
-        // No NH backend behind this server (or a transient failure) — stays
-        // read-only, same as the pre-backend fallback plan.
-      }
-    },
-    async onStartedAtChange(e) {
-      if (!e.target.value) return
-      const [y, m, d] = e.target.value.split('-')
-      const ms = new Date(+y, +m - 1, +d, 12, 0, 0).getTime()
-      this.savingStartedAt = true
-      try {
-        await this.$nativeHttp.post('/_nh/api/dates', { itemId: this.serverLibraryItemId, startedAt: ms })
-        this.startedAtOverride = ms
-      } catch (e2) {
-        // Save failed — leave the displayed value as whatever it was; the input
-        // will just show the unsaved value until next reload, same as a normal
-        // failed-save UX elsewhere in this app.
-      }
-      this.savingStartedAt = false
-    },
-    // NH source: finished-date editor (book-details.js:699-724) — ABS's own
-    // native PATCH, same endpoint FinishedBookTools.vue already uses successfully.
-    async onFinishedAtChange(e) {
-      if (!e.target.value) return
-      const [y, m, d] = e.target.value.split('-')
-      const ms = new Date(+y, +m - 1, +d, 12, 0, 0).getTime()
-      this.savingFinishedAt = true
-      try {
-        await this.$nativeHttp.patch(`/api/me/progress/${this.serverLibraryItemId}`, { finishedAt: ms })
-        if (this.userItemProgress) this.userItemProgress.finishedAt = ms
-      } catch (e2) {
-        // failed save — leave as-is
-      }
-      this.savingFinishedAt = false
-    },
     clickMissingButton() {
       Dialog.alert({
         title: this.$strings.LabelMissing,
@@ -1006,7 +861,6 @@ export default {
       await this.loadServerLibraryItem()
     }
     this.init()
-    this.fetchStartedDate()
   },
   beforeDestroy() {
     window.removeEventListener('resize', this.windowResized)

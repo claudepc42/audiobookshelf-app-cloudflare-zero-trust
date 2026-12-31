@@ -23,6 +23,7 @@ import com.audiobookshelf.app.plugins.AbsAudioPlayer
 import com.audiobookshelf.app.plugins.AbsCfZeroTrust
 import com.audiobookshelf.app.plugins.AbsDatabase
 import com.audiobookshelf.app.plugins.AbsDownloader
+import com.audiobookshelf.app.plugins.AbsEdges
 import com.audiobookshelf.app.plugins.AbsFileSystem
 import com.audiobookshelf.app.plugins.AbsLauncherIcon
 import com.audiobookshelf.app.plugins.AbsLogger
@@ -50,6 +51,7 @@ class MainActivity : BridgeActivity() {
     registerPlugin(AbsAudioPlayer::class.java)
     registerPlugin(AbsCfZeroTrust::class.java)
     registerPlugin(AbsDownloader::class.java)
+    registerPlugin(AbsEdges::class.java)
     registerPlugin(AbsFileSystem::class.java)
     registerPlugin(AbsDatabase::class.java)
     registerPlugin(AbsLauncherIcon::class.java)

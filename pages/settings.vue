@@ -1,7 +1,7 @@
 <template>
   <div class="w-full h-full px-4 py-8 overflow-y-auto">
     <!-- NanoHive customizations -->
-    <div v-if="nhThemeActive" class="flex items-center py-3 cursor-pointer" @click="$router.push('/settings-nanohive')">
+    <div v-if="$interface.featuresOn()" class="flex items-center py-3 cursor-pointer" @click="$router.push('/settings-nanohive')">
       <span class="material-symbols text-xl" style="color: var(--nh-amber)">tune</span>
       <p class="pl-4 flex-1" style="color: var(--nh-amber)">NanoHive Customizations</p>
       <span class="material-symbols text-xl text-fg-muted">chevron_right</span>
@@ -34,6 +34,7 @@
         <ui-text-input :value="languageOption" readonly append-icon="expand_more" style="max-width: 200px" />
       </div>
     </div>
+    <interface-row />
     <div class="py-3 flex items-center">
       <p class="pr-4 w-36">{{ $strings.LabelTheme }}</p>
       <div @click.stop="showThemeOptions">
@@ -210,7 +211,7 @@
     </template>
 
     <!-- In the NanoHive look the page runs behind the floating mini player: keep its end clear of it -->
-    <div v-if="nhThemeActive && isPlayerOpen" style="height: calc(120px + env(safe-area-inset-bottom))" />
+    <div v-if="$interface.look('floatingPlayer') && isPlayerOpen" style="height: calc(120px + env(safe-area-inset-bottom))" />
 
     <div v-show="loading" class="w-full h-full absolute top-0 left-0 flex items-center justify-center z-10">
       <ui-loading-indicator />
@@ -399,9 +400,6 @@ export default {
     },
     launcherIconItems() {
       return LAUNCHER_ICONS.map((icon) => ({ text: this.$strings[icon.label], value: icon.id }))
-    },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
     },
     isPlayerOpen() {
       return this.$store.getters['getIsPlayerOpen']
@@ -601,8 +599,9 @@ export default {
       }
     },
     saveTheme(theme) {
-      document.documentElement.dataset.theme = theme
       this.$localStore.setTheme(theme)
+      // An interface with colors of its own keeps them. What you pick here counts for the others
+      if (!this.$interface.hasOwnColors()) document.documentElement.dataset.theme = theme
     },
     autoSleepTimerTimeUpdated(val) {
       if (!val) return // invalid times return falsy

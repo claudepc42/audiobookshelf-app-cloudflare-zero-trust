@@ -53,9 +53,6 @@ export default {
     showBookshelfListView(newVal) {
       this.resetEntities()
     },
-    nhThemeActive() {
-      this.resetEntities()
-    },
     seriesId() {
       this.resetEntities()
     }
@@ -129,8 +126,8 @@ export default {
     entityWidth() {
       if (this.showBookshelfListView) return this.bookshelfWidth - 16
       if (this.isBookEntity || this.entityName === 'playlists') return this.bookWidth
-      if (this.nhThemeActive) {
-        // 2-column grid for NH theme — covers stack cleanly at this narrower width
+      if (this.$interface.look('twoColumns')) {
+        // Covers stack cleanly at this narrower width
         return Math.floor((this.bookshelfWidth - 16) / 2) - 24
       }
       return this.bookWidth * 2
@@ -159,10 +156,7 @@ export default {
       return this.entityWidth + 24
     },
     altViewEnabled() {
-      return this.$store.getters['getAltViewEnabled'] || this.$store.state.nhThemeActive
-    },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
+      return this.$store.getters['getAltViewEnabled'] || this.$interface.look('plainShelves')
     },
     sizeMultiplier() {
       const baseSize = this.isCoverSquareAspectRatio ? 192 : 120

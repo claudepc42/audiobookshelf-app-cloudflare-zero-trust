@@ -1,9 +1,6 @@
 <template>
   <div class="w-full layout-wrapper bg-bg">
-    <div v-if="nhThemeActive" id="nh-ambient-bg" :style="{ opacity: nhCinematicCoverUrl ? 0 : 1 }" />
-    <div v-if="nhThemeActive" id="nh-home-bg" :class="{ 'nh-cinematic-item': nhCinematicMode === 'item', 'nh-bg-visible': !!nhCinematicCoverUrl }" :style="{ opacity: nhCinematicCoverUrl ? 1 : 0 }">
-      <div v-for="(layer, i) in nhBgLayers" :key="i" class="nh-bg-layer" :style="{ backgroundImage: layer.url ? `url(${layer.url})` : 'none', opacity: i === nhBgActiveIdx ? 1 : 0 }" />
-    </div>
+    <theme-part name="background" />
     <app-appbar />
     <div id="content" class="overflow-hidden relative" :class="isPlayerOpen ? 'playerOpen' : ''">
       <Nuxt :key="currentLang" />
@@ -14,10 +11,13 @@
     <modals-select-local-folder-modal />
     <modals-rssfeeds-rss-feed-modal />
     <app-side-drawer :key="currentLang" />
-    <nh-dev-panel v-if="showNhDevPanel" @close="showNhDevPanel = false" />
+    <theme-part name="report-form" />
+    <theme-part name="reports-list" />
+    <theme-part name="question" />
+    <theme-part name="messages" />
+    <theme-part name="extras" />
     <readers-reader />
     <app-update-prompt v-if="showUpdatePrompt" :latest-tag="updateLatestTag" :latest-url="updateLatestUrl" :is-player-open="isPlayerOpen" @dismiss="onUpdateDismiss" @silence="onUpdateSilence" @auto-hide="showUpdatePrompt = false" />
-    <modals-nanohive-compat-modal v-model="showNhCompatWarning" />
   </div>
 </template>
 
@@ -25,16 +25,13 @@
 import { CapacitorHttp } from '@capacitor/core'
 import { AbsLogger } from '@/plugins/capacitor'
 import { AbsCfZeroTrust } from '@/plugins/capacitor/AbsCfZeroTrust'
-import { NH_BASE_THEMES, NH_GLASS_EFFECT_CONTROLS } from '@/store/index'
 import { Dialog } from '@capacitor/dialog'
-import { loadNhFont } from '@/utils/nhFont'
 
 export default {
   data() {
     return {
       inittingLibraries: false,
       hasMounted: false,
-      showNhDevPanel: false,
       disconnectTime: 0,
       socketDisconnectedTime: 0,
       syncLocalSessionsTimeout: null,
@@ -46,78 +43,12 @@ export default {
       cfRefreshInProgress: false,
       showUpdatePrompt: false,
       updateLatestTag: '',
-      updateLatestUrl: '',
-      showNhCompatWarning: false,
-      nhCompatCheckTimeouts: [],
-      // Cinematic background crossfade: two layers, ping-ponged so the incoming
-      // cover fades in over the outgoing one. Mirrors NH source's setHomeBg()
-      // (enhancements.js) rather than a single swapped background-image.
-      nhBgLayers: [{ url: null }, { url: null }],
-      nhBgActiveIdx: -1
+      updateLatestUrl: ''
     }
   },
   watch: {
-    nhCinematicCoverUrl: {
-      immediate: true,
-      handler(val) {
-        this.setNhBg(val)
-      }
-    },
-    nhSettings: {
-      immediate: true,
-      handler(val) {
-        this.applyNhCustomizations(val)
-      }
-    },
-    // Keeps html[data-theme] in sync with the actual nhThemeActive state,
-    // including on initial app load — SideDrawer.vue's toggle only ever set
-    // this attribute in response to a manual click, so a fresh install (where
-    // nhThemeActive now defaults to true) never got it set at all, silently
-    // breaking every nh-theme.css rule scoped under html[data-theme='nanohive']
-    // (cinematic background, Recent Series, backdrop-filter chrome) while
-    // anything using inline var(--nh-*) kept working. Only handles turning it
-    // on here — turning off still needs the async previousTheme lookup that
-    // SideDrawer.vue's toggle and NanohiveCompatModal.vue already do correctly,
-    // and there's nothing to clean up on a fresh mount where it's already off.
-    nhThemeActive: {
-      immediate: true,
-      handler(val) {
-        if (val) {
-          document.documentElement.dataset.theme = 'nanohive'
-          loadNhFont()
-          this.fetchNhServerConfig()
-        }
-      }
-    },
-    // Which server and user the NanoHive state belongs to. A server switch or logout drops everything
-    // cached from the old one (locks, ratings, series covers, avatars), signing in as a different user
-    // loads that user's own settings, and a fresh login fetches the server's NanoHive config, which
-    // used to be fetched once at app start, usually before there was a server to ask.
     progressConflicts(list) {
       if (list.length) this.askAboutProgressConflicts()
-    },
-    // Back to Auto while the backend is unknown: find out now rather than at the next app start
-    '$store.state.nhSettings.nhServerMode'(mode) {
-      if (mode === 'auto' && this.$store.state.nhBackend === null && this.nhThemeActive) this.fetchNhServerConfig()
-    },
-    // The server may have gained a NanoHive backend since the last check, so look again from time to time
-    // while it is marked absent
-    $route() {
-      if (this.$store.state.nhBackend === 'absent' && this.nhThemeActive && Date.now() - (this._nhBackendCheckedAt || 0) > 60000) this.fetchNhServerConfig()
-    },
-    nhServerKey(val, old) {
-      const [oldServer, oldUser] = (old || '|').split('|')
-      const [server, user] = (val || '|').split('|')
-      if ((oldServer && oldServer !== server) || (oldUser && !user)) this.$store.commit('resetNhCaches')
-      // A different user signed in (including after a logout, when oldUser is empty), or signed out
-      if ((user && oldUser !== user) || (oldUser && !user)) this.$store.dispatch('loadNhSettings')
-      if (server && user && this.nhThemeActive) this.fetchNhServerConfig()
-    },
-    'nhStoreHomeCoverUrl'(val) {
-      if (!val) return
-      // The value is only needed at the next cold start, so don't write it on every slide change
-      clearTimeout(this._nhHomeBgTimer)
-      this._nhHomeBgTimer = setTimeout(() => this.flushNhHomeBg(), 5000)
     },
     networkConnected: {
       handler(newVal, oldVal) {
@@ -199,63 +130,11 @@ export default {
         this.$store.commit('setAttemptingConnection', val)
       }
     },
-    nhThemeActive() {
-      return this.$store.state.nhThemeActive
-    },
     currentPlaybackSession() {
       return this.$store.state.currentPlaybackSession
     },
     progressConflicts() {
       return this.$store.state.user.progressConflicts
-    },
-    nhServerKey() {
-      return `${this.$store.state.user.serverConnectionConfig?.id || ''}|${this.$store.state.user.user?.id || ''}`
-    },
-    nhStoreHomeCoverUrl() {
-      return this.$store.state.nhHomeCoverUrl
-    },
-    nhSettings() {
-      return this.$store.state.nhSettings
-    },
-    // Page-context cinematic mode, ported from enhancements.js manageCinematic():
-    // item detail + series detail get the darker "item" treatment, home + the
-    // remaining library/settings pages get the lighter "home" treatment reusing
-    // the last-known home cover. Any other route (connect, downloads, logs, etc.)
-    // has no NH equivalent, so the cinematic layer stays off.
-    nhCinematicMode() {
-      // NH source: manageCinematic() cinematicBg off-switch (enhancements.js:3004).
-      if (!this.nhThemeActive || this.nhSettings.cinematicBg === false) return null
-      const name = this.$route.name || ''
-      if (name.startsWith('item-id')) return 'item'
-      if (name === 'bookshelf-series-id') return 'item'
-      if (name === 'bookshelf') return 'home'
-      if (name.startsWith('bookshelf-') || name === 'settings' || name === 'account' || name === 'stats') return 'home'
-      return null
-    },
-    nhCinematicCoverUrl() {
-      const mode = this.nhCinematicMode
-      if (!mode) return null
-
-      if (mode === 'item') {
-        const name = this.$route.name || ''
-        if (name === 'bookshelf-series-id') {
-          // Series detail → first book's cover (NH: enhancements.js manageCinematic() isSeriesDetail branch)
-          const series = this.$store.state.globals.series
-          const firstBook = series?.books?.[0]
-          if (firstBook) return this.$store.getters['globals/getLibraryItemCoverSrc'](firstBook)
-          return this.nhStoreHomeCoverUrl
-        }
-        // Item detail → its own cover (NH: itemPage branch)
-        const itemId = this.$route.params?.id
-        if (itemId && !itemId.startsWith('local')) {
-          return this.$store.getters['globals/getLibraryItemCoverSrcById'](itemId)
-        }
-        return this.nhStoreHomeCoverUrl
-      }
-
-      // 'home' mode: active hero-carousel slide cover (published by HeroCarousel.vue),
-      // or the cached last-known one on library sub-pages/settings (NH: getHomeBgUrl())
-      return this.nhStoreHomeCoverUrl
     }
   },
   methods: {
@@ -281,62 +160,6 @@ export default {
         // The user chose the other position: put that record in place
         group.forEach((c) => this.$store.commit('user/updateUserMediaProgress', c.applied === 'local' ? c.server : c.local))
       }
-    },
-    flushNhHomeBg() {
-      clearTimeout(this._nhHomeBgTimer)
-      const url = this.nhStoreHomeCoverUrl
-      if (!url) return
-      try {
-        localStorage.setItem('nh-home-bg-url', url)
-      } catch (e) {}
-    },
-    // NH source: uiServerSettings load (enhancements.js:83) + NH_LOCKS
-    // (enhancements.js:133-137) — admin-set feature kill-switches, applied live.
-    // Server-wide DEFAULT values (branding etc.) are saveable by an admin (see
-    // settings-nanohive.vue) but not auto-applied here — this app persists a
-    // user's own settings locally on first NH activation already, so there's no
-    // "blank slate" moment to apply them into the way NH's own per-page-load
-    // injection has. Only the kill-switches, which must win regardless of a
-    // user's own saved choice, are wired up on this side.
-    fetchNhServerConfig(attempt = 0) {
-      const epoch = this.$store.state.nhCacheEpoch
-      // A request left over from before a server switch doesn't block the new server's
-      if (this._fetchingNhServerConfig && this._nhServerConfigEpoch === epoch) return
-      // Nothing to ask until there's a server; the nhServerKey watcher calls this again after login
-      if (!this.$store.state.user.serverConnectionConfig?.address) return
-      this._fetchingNhServerConfig = true
-      this._nhServerConfigEpoch = epoch
-      this._nhBackendCheckedAt = Date.now()
-      // Repeats by itself below, so it never opens the Cloudflare login; it only waits for one that is open
-      this.$nativeHttp
-        .get('/_nh/server-config.json', { openCfLogin: false })
-        .then((cfg) => {
-          if (this.$store.state.nhCacheEpoch !== epoch) return
-          this.$store.commit('setNhServerConfig', cfg)
-          this.setNhBackend('present')
-        })
-        .catch((err) => {
-          if (this.$store.state.nhCacheEpoch !== epoch) return
-          this.$store.commit('setNhServerConfig', {})
-          // 404 means the server has no NanoHive backend. Any other failure (no signal, Cloudflare not
-          // ready, a server error) says nothing about that, so the answer stays unknown.
-          if (err?.status === 404) this.setNhBackend('absent', 'server-config.json answered 404')
-          // A server with no NanoHive backend says 404 and that's final; anything else (no signal,
-          // Cloudflare not ready yet) gets another try instead of sticking until the app restarts
-          if (err?.status !== 404 && attempt < 3) {
-            setTimeout(() => this.fetchNhServerConfig(attempt + 1), [15000, 45000, 120000][attempt])
-          }
-        })
-        .then(() => {
-          if (this._nhServerConfigEpoch === epoch) this._fetchingNhServerConfig = false
-        })
-    },
-    // Records whether the server has a NanoHive backend. A change is written to the in-app logs, so a
-    // wrong "absent" (a proxy or Cloudflare rule can also answer 404) can be seen there.
-    setNhBackend(value, why = '') {
-      if (this.$store.state.nhBackend === value) return
-      this.$store.commit('setNhBackend', value)
-      AbsLogger.info({ tag: 'nanohive', message: `NanoHive server backend ${value}${why ? ` (${why})` : ''}` })
     },
     async checkForUpdates() {
       if (this.$platform !== 'android') return
@@ -707,152 +530,10 @@ export default {
       console.log('Changed lang', code)
       this.currentLang = code
       document.documentElement.lang = code
-    },
-    // The background picture comes from the saved copy of the cover when there is one (no request), and from
-    // the live URL only when it could not be saved. A CSS background cannot report a failed load or retry, so
-    // it must never be pointed at a live URL directly if a saved copy can stand in.
-    setNhBg(url) {
-      if (!url) return
-      if (this.nhBgSourceUrl === url) return
-      this.nhBgSourceUrl = url
-      if (this.nhBgStop) this.nhBgStop()
-      this.nhBgStop = this.$coverCache.use(url, (src) => this.applyNhBg(src), 'full')
-    },
-    applyNhBg(src) {
-      if (!src) return
-      if (this.nhBgLayers[this.nhBgActiveIdx]?.url === src) return
-      const nextIdx = this.nhBgActiveIdx === 0 ? 1 : 0
-      this.$set(this.nhBgLayers, nextIdx, { url: src })
-      this.nhBgActiveIdx = nextIdx
-    },
-    // True if the cinematic background is either not attempting to show anything
-    // right now (nothing to check), or is actually rendering correctly. False
-    // means NanoHive's blur/backdrop-filter effects aren't working on this device
-    // — either the WebView doesn't support the CSS at all, or a cover was set but
-    // never actually painted (some other silent failure).
-    isNhCinematicWorking() {
-      const supportsBlur = CSS.supports('backdrop-filter', 'blur(1px)') || CSS.supports('-webkit-backdrop-filter', 'blur(1px)')
-      if (!supportsBlur) return false
-
-      if (this.nhCinematicCoverUrl) {
-        const homeBg = document.getElementById('nh-home-bg')
-        if (!homeBg) return false
-        const activeLayer = homeBg.querySelectorAll('.nh-bg-layer')[this.nhBgActiveIdx]
-        if (!activeLayer) return false
-        const layerCs = getComputedStyle(activeLayer)
-        if (layerCs.backgroundImage === 'none') return false
-        if (parseFloat(getComputedStyle(homeBg).opacity) < 0.5) return false
-      }
-      return true
-    },
-    // Scheduled twice (15s, 60s after mount) rather than once, so a cinematic
-    // background that just hasn't loaded a cover yet by the first check gets a
-    // second chance before we conclude anything's actually broken.
-    async checkNhCompatAndWarn() {
-      if (!this.nhThemeActive || this.showNhCompatWarning) return
-      const warnedVersion = await this.$localStore.getNhCompatWarnedVersion()
-      if (warnedVersion === this.$config.cfztVersion) return
-      if (this.isNhCinematicWorking()) return
-      this.showNhCompatWarning = true
-      await this.$localStore.setNhCompatWarnedVersion(this.$config.cfztVersion)
-    },
-    // Ported from enhancements.js applySettings() (lines 101-129): resolves the
-    // active base theme + accent colour into the same CSS custom properties
-    // core.js declares on :root, plus the font-family/scale vars. Setting them as
-    // inline styles on <html> lets them override nh-theme.css's static defaults
-    // without duplicating the theme file's selectors.
-    applyNhCustomizations(settings) {
-      if (!settings) return
-      const theme = NH_BASE_THEMES[settings.baseTheme] || NH_BASE_THEMES.warm
-      const accent = settings.accentColor || '#e0c27a'
-      const root = document.documentElement.style
-
-      root.setProperty('--nh-canvas', theme.canvas)
-      root.setProperty('--nh-rail', theme.rail)
-      root.setProperty('--nh-raised', theme.raised)
-      root.setProperty('--nh-bg-rgb', theme.rgb)
-      root.setProperty('--nh-amber', accent)
-      root.setProperty('--nh-amber-hover', accent + 'ee')
-      root.setProperty('--nh-amber-rgb', this.hexToRgbTriplet(accent))
-      root.setProperty('--nh-amber-shadow', this.hexToRgba(accent, 0.3))
-      root.setProperty('--nh-amber-tint', this.hexToRgba(accent, 0.12))
-      root.setProperty('--nh-serif', `"${settings.mainFont || 'Merriweather'}", "Spectral", Georgia, serif`)
-      root.setProperty('--nh-font-scale', settings.fontScale || 1)
-      root.setProperty('--nh-drawer-font-scale', settings.drawerFontScale || 1)
-
-      // Re-apply any glass-effect values saved via the NH UI Glass Effect
-      // Tuner, so a Save there actually survives the next app launch instead
-      // of just being a same-session live preview (DevPanel.vue's sliders
-      // write straight to these same CSS vars for the live-preview part).
-      // NH_GLASS_EFFECT_CONTROLS' unit metadata matters here: nh-theme.css
-      // consumes several of these via filter: blur(var(--nh-cine-blur)) —
-      // a bare unitless number substituted into blur() is invalid CSS at
-      // computed-value time, which drops the whole filter function back to
-      // its initial value (effectively 0 blur), not the fallback inside
-      // var(--nh-cine-blur, 12px) (that fallback only applies when the
-      // property is unset, not when it's set to something invalid). Writing
-      // String(val) directly here (no unit) was exactly that bug — the
-      // saved value itself was always correct, which is why the tuner's own
-      // slider still read the right number even while blur visibly sat at
-      // 0, and why manually nudging the slider "fixed" it (DevPanel's own
-      // apply() always appended the unit correctly; only this
-      // reapply-on-mount path skipped it).
-      if (settings.nhGlassEffect?.cssVars) {
-        Object.entries(settings.nhGlassEffect.cssVars).forEach(([prop, val]) => {
-          const ctrl = NH_GLASS_EFFECT_CONTROLS.find((c) => c.prop === prop)
-          const num = parseFloat(val)
-          root.setProperty(prop, ctrl?.unit ? `${num}${ctrl.unit}` : String(num))
-        })
-      }
-
-      if (settings.mainFont && settings.mainFont.toLowerCase() !== 'spectral') {
-        let link = document.getElementById('nh-custom-font-link')
-        if (!link) {
-          link = document.createElement('link')
-          link.id = 'nh-custom-font-link'
-          link.rel = 'stylesheet'
-          document.head.appendChild(link)
-        }
-        const fontUrl = `https://fonts.googleapis.com/css2?family=${settings.mainFont.replace(/ /g, '+')}:wght@400;500;600;700&display=swap`
-        if (link.href !== fontUrl) link.href = fontUrl
-      }
-
-      document.documentElement.classList.toggle('nh-stock-series', settings.customSeriesCards === false)
-    },
-    // NH source: enhancements.js hexToRgba() (lines 89-95)
-    // A channel of 00 is a real value: the old `parseInt(...) || default` read it as missing, which
-    // turned orange (#ff9800) into salmon and cyan (#00bcd4) into pale pink. The whole value is
-    // checked once instead, and only a malformed one falls back to the default gold.
-    hexChannels(hex) {
-      const valid = typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex)
-      const value = valid ? hex : '#e0c27a'
-      return [parseInt(value.slice(1, 3), 16), parseInt(value.slice(3, 5), 16), parseInt(value.slice(5, 7), 16)]
-    },
-    hexToRgba(hex, alpha) {
-      const [r, g, b] = this.hexChannels(hex)
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`
-    },
-    // Raw "r, g, b" triplet (no NH source equivalent by this name — NH only ever
-    // needs pre-baked rgba() strings at fixed alphas; our CSS also has decorative
-    // amber-tinted borders/backgrounds at other alphas, so this lets those respect
-    // the user's accentColor setting the same way --nh-bg-rgb does for the theme).
-    hexToRgbTriplet(hex) {
-      return this.hexChannels(hex).join(', ')
     }
   },
   async mounted() {
-    // Restore the last-known home cover so library sub-pages/settings have a
-    // cinematic background immediately, before the hero carousel (re)publishes
-    // it. Mirrors NH source's localStorage.getItem('nh-home-bg') cache.
-    if (!this.$store.state.nhHomeCoverUrl) {
-      try {
-        const cached = localStorage.getItem('nh-home-bg-url')
-        if (cached) this.$store.commit('setNhHomeCoverUrl', cached)
-      } catch (e) {}
-    }
-
     this.$eventBus.$on('change-lang', this.changeLanguage)
-    this.$eventBus.$on('open-nh-dev-panel', () => { this.showNhDevPanel = true })
     document.addEventListener('visibilitychange', this.visibilityChanged)
     if (this.$platform === 'android' || this.$platform === 'ios') {
       this.cfSessionListener = await AbsCfZeroTrust.addListener('cfSessionExpired', this.handleCfExpired)
@@ -896,21 +577,15 @@ export default {
       AbsLogger.info({ tag: 'default', message: 'mounted: fully initialized' })
       this.$eventBus.$emit('abs-ui-ready')
       this.checkForUpdates()
-
-      this.nhCompatCheckTimeouts.push(setTimeout(() => this.checkNhCompatAndWarn(), 15000))
-      this.nhCompatCheckTimeouts.push(setTimeout(() => this.checkNhCompatAndWarn(), 60000))
     }
   },
   beforeDestroy() {
     clearTimeout(this.syncLocalSessionsTimeout)
     this.$eventBus.$off('change-lang', this.changeLanguage)
-    this.$eventBus.$off('open-nh-dev-panel')
     document.removeEventListener('visibilitychange', this.visibilityChanged)
     this.$socket.off('user_updated', this.userUpdated)
     this.$socket.off('user_media_progress_updated', this.userMediaProgressUpdated)
     if (this.cfSessionListener) this.cfSessionListener.remove()
-    this.nhCompatCheckTimeouts.forEach(clearTimeout)
-    this.flushNhHomeBg()
   }
 }
 </script>

@@ -1,4 +1,5 @@
 const pkg = require('./package.json')
+const themes = require('./interface/build')
 
 export default {
   ssr: false,
@@ -24,27 +25,35 @@ export default {
     script: [
       {
         src: '/libs/sortable.js'
-      }
+      },
+      themes.head.script
     ],
+    __dangerouslyDisableSanitizersByTagID: themes.head.raw,
     link: [{ rel: 'icon', type: 'image/x-icon', href: '/favicon.ico' }]
   },
 
-  css: ['@/assets/tailwind.css', '@/assets/app.css', '@/assets/nh-theme.css'],
+  css: ['@/assets/tailwind.css', '@/assets/app.css', '@/interface/themes/nanohive/theme.css'],
 
-  plugins: ['@/plugins/server.js', '@/plugins/db.js', '@/plugins/localStore.js', '@/plugins/init.client.js', '@/plugins/axios.js', '@/plugins/capacitor/index.js', '@/plugins/capacitor/AbsAudioPlayer.js', '@/plugins/nativeHttp.js', '@/plugins/toast.js', '@/plugins/nhNeedsServer.js', '@/plugins/coverCache.js', '@/plugins/constants.js', '@/plugins/haptics.js', '@/plugins/i18n.js'],
+  plugins: ['@/plugins/server.js', '@/plugins/db.js', '@/plugins/localStore.js', '@/plugins/init.client.js', '@/plugins/axios.js', '@/plugins/capacitor/index.js', '@/plugins/capacitor/AbsAudioPlayer.js', '@/plugins/nativeHttp.js', '@/plugins/toast.js', '@/plugins/nhNeedsServer.js', '@/plugins/coverCache.js', '@/plugins/constants.js', '@/plugins/haptics.js', '@/plugins/i18n.js', '@/interface/plugin.js'],
 
-  components: true,
+  components: themes.components,
+
+  router: {
+    extendRoutes: themes.extendRoutes
+  },
 
   modules: ['@nuxtjs/axios'],
 
   axios: {},
 
   build: {
+    extend: themes.extend,
     postcss: {
       postcssOptions: {
         plugins: {
           tailwindcss: {},
-          autoprefixer: {}
+          autoprefixer: {},
+          [require.resolve('./interface/styles.js')]: {}
         }
       }
     },

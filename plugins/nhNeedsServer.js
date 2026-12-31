@@ -14,6 +14,8 @@ export default ({ app, store }, inject) => {
     Vue.prototype.$toast(
       {
         component: NeedsServerToast,
+        // The same in words, for a theme that shows messages itself
+        said: { text: Vue.prototype.$strings.MessageNhNeedsServer, button: Vue.prototype.$strings.ButtonNhServerSettings },
         listeners: { open: () => app.router.push('/settings-nanohive?section=server') }
       },
       { timeout: 8000, closeOnClick: false }

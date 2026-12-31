@@ -1,0 +1,8 @@
+{
+  "name": "Pocket",
+  "partsList": 3,
+  "base": "official",
+  "elsewhere": ["player-mini"],
+  "options": ["accentColor"],
+  "look": { "plainShelves": true, "twoColumns": true, "ownColors": true }
+}

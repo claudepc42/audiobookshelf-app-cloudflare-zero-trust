@@ -1,0 +1,5645 @@
+/* Pocket: a handheld game console. Everything happens on a display with four shades of green, and the buttons below it are always
+   there. The color of the case is your accent color, see setup.js. */
+/* Jersey 10 by Sarah Cadigan-Fried, SIL Open Font License 1.1. The second file has the letters of the languages east of Germany */
+@font-face {
+  font-family: 'Pocket Display';
+  src: url('./fonts/jersey-10.woff2') format('woff2');
+  font-display: block;
+}
+@font-face {
+  font-family: 'Pocket Display';
+  src: url('./fonts/jersey-10-more.woff2') format('woff2');
+  font-display: block;
+  unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Letters the pixel font doesn't have, Greek and Cyrillic: from the phone's own font, made as high as the others */
+@font-face {
+  font-family: 'Pocket Other';
+  src: local('Roboto Medium'), local('Roboto-Medium'), local('Roboto'), local('Roboto-Regular'), local('Helvetica Neue'), local('HelveticaNeue'), local('Arial');
+  size-adjust: 80%;
+  unicode-range: U+0370-03FF, U+0400-052F, U+1F00-1FFF;
+}
+@font-face {
+  font-family: 'Pocket Case';
+  src: url('./fonts/archivo-wide-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-display: block;
+}
+
+html {
+  --p2-0: #14261e;
+  --p2-1: #3a5c3e;
+  --p2-2: #86a45c;
+  --p2-3: #d0dca0;
+  --p2-bezel: #26262f;
+  /* One point of a letter. A phone can make all letters larger. Normal ones may grow up to a third, large ones and what is printed on
+     the case stay as they are. setup.js looks how much it is */
+  --p2-px: 1px;
+  --p2-big: 1px;
+  --p2-text: 'Pocket Display', 'Pocket Other', sans-serif-condensed, system-ui, sans-serif;
+  --p2-print: 'Pocket Case', system-ui, sans-serif;
+  /* A rectangle with one step at every corner */
+  --p2-cut: polygon(0 3px, 3px 3px, 3px 0, calc(100% - 3px) 0, calc(100% - 3px) 3px, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 3px calc(100% - 3px), 0 calc(100% - 3px));
+  /* How much room the buttons take, and where the display begins and ends */
+  --p2-pad: 266px;
+  /* How far the panel is pulled down, in pixels and from 0 to 1, and what is left of it. ui/Grip.js sets the first two */
+  --p2-drop: 0px;
+  --p2-gone: 0;
+  --p2-hand: calc(var(--p2-pad) - var(--p2-drop));
+  /* How high the buttons are below the big player, and how far they shrink on a small phone */
+  --p2-low: calc(var(--p2-pad) - 44px);
+  --p2-small: 1;
+  --p2-lines: repeating-linear-gradient(transparent 0 calc(var(--p2-dot) - var(--p2-line)), rgba(20, 38, 30, 0.15) 0 var(--p2-dot)), repeating-linear-gradient(90deg, transparent 0 calc(var(--p2-dot) - var(--p2-line)), rgba(20, 38, 30, 0.15) 0 var(--p2-dot));
+  --p2-checks: conic-gradient(var(--p2-0) 25%, transparent 0 50%, var(--p2-0) 0 75%, transparent 0) 0 0 / 4px 4px;
+
+  color: var(--p2-0);
+  background: var(--p2-case);
+  /* There is only one weight of these letters. Made bold by the phone, they smear */
+  font-synthesis: none;
+  /* The same greens for the screens the app draws itself */
+  --color-bg: 208 220 160;
+  --color-bg-hover: 134 164 92;
+  --color-fg: 20 38 30;
+  --color-fg-muted: 58 92 62;
+  --color-primary: 208 220 160;
+  --color-secondary: 208 220 160;
+  --color-border: 20 38 30;
+  --color-bg-toggle: 208 220 160;
+  --color-bg-toggle-selected: 20 38 30;
+  --color-track-cursor: 20 38 30;
+  --color-track: 134 164 92;
+  --color-track-buffered: 58 92 62;
+  --gradient-item-page: none;
+  --gradient-audio-player: none;
+  --gradient-minimized-audio-player: none;
+  /* NanoHive writes its own colors onto the page, whoever is on */
+  --nh-amber: #14261e !important;
+  --nh-amber-hover: #3a5c3e !important;
+  --nh-text-1: #14261e;
+  --nh-text-2: #14261e;
+  --nh-muted: #3a5c3e;
+}
+/* The buttons are placed for a phone 412 wide. On a smaller one they all shrink together, so they keep their places */
+@media (max-width: 411px) {
+  html {
+    --p2-small: 0.93;
+  }
+}
+@media (max-width: 383px) {
+  html {
+    --p2-small: 0.86;
+  }
+}
+@media (max-width: 351px) {
+  html {
+    --p2-small: 0.77;
+  }
+}
+@media (max-height: 760px) {
+  html {
+    --p2-pad: 226px;
+    --p2-low: 160px;
+    --p2-small: 0.86;
+  }
+}
+@media (max-width: 351px) and (max-height: 760px) {
+  html {
+    --p2-small: 0.77;
+  }
+}
+/* A single piece in another theme takes that theme's colors */
+.borrowed {
+  --p2-0: rgb(var(--color-fg));
+  --p2-1: rgb(var(--color-fg-muted));
+  --p2-2: rgb(var(--color-bg-hover));
+  --p2-3: rgb(var(--color-bg));
+  --p2-text: 'Pocket Display', 'Pocket Other', sans-serif-condensed, system-ui, sans-serif;
+  --p2-print: 'Pocket Case', system-ui, sans-serif;
+  --p2-cut: none;
+  --p2-lines: none;
+  --p2-px: 1px;
+  --p2-big: 1px;
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+
+/* ---------- the case, and the display in it: top bar and screen are one piece of glass */
+body {
+  background: var(--p2-case);
+}
+.layout-wrapper.bg-bg {
+  padding: 4px 12px 0;
+  background: linear-gradient(100deg, var(--p2-case-light), var(--p2-case) 30%, var(--p2-case) 75%, var(--p2-case-dark));
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+.p2-top {
+  padding: 5px 11px 0;
+  background: var(--p2-bezel);
+  border-radius: 14px 14px 0 0;
+}
+#content {
+  padding: 0 11px 11px;
+  background: var(--p2-bezel);
+  border-radius: 0 0 14px 14px;
+}
+#content > * {
+  background: var(--p2-3);
+  color: var(--p2-0);
+}
+/* The fine lines between the pixels: once over the whole display, and once over every window on it */
+#content::after,
+.p2-bar::after,
+.p2-lcd::after,
+.p2-strip::after,
+.p2-over::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  background: var(--p2-lines);
+}
+#content::after {
+  inset: 0 11px 11px;
+}
+.p2-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 44px;
+  padding: 0 4px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(25 * var(--p2-px));
+}
+.p2-grow {
+  flex: 1;
+}
+.p2-ib {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 44px;
+  color: inherit;
+}
+.p2-ib.on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-ib:disabled {
+  opacity: 0.3;
+}
+.p2-icon,
+.p2-sprite {
+  display: block;
+  flex: none;
+}
+.p2-logo {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  filter: url(#pocket2-cover);
+}
+.p2-lib {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 6px;
+}
+.p2-lib span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The lights on the frame are real lights */
+.p2-leds {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  color: #b9b9c4;
+}
+.p2-conn {
+  display: flex;
+  gap: 10px;
+}
+.p2-led {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin: -3px 0;
+  padding: 0 2px;
+  color: inherit;
+  font: 700 calc(11.5 * var(--p2-big))/1 var(--p2-print);
+  white-space: nowrap;
+}
+.p2-led i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4be07a;
+  box-shadow: 0 0 8px #4be07a;
+}
+.p2-led-warn i {
+  background: #ffc23d;
+  box-shadow: 0 0 8px #ffc23d;
+}
+.p2-led-bad i {
+  background: #ff5a4d;
+  box-shadow: 0 0 8px #ff5a4d;
+}
+.p2-led-wait i,
+.p2-blink {
+  animation: p2-blink 1s steps(1) infinite;
+}
+@keyframes p2-blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+
+.p2-tabs {
+  display: flex;
+  gap: 1px;
+  height: 44px;
+  padding: 3px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--p2-2);
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-tab {
+  display: flex;
+  flex: 1 0 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--p2-0);
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-tab.on {
+  flex: 2.4 0 auto;
+  padding: 0 8px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+
+/* ---------- buttons. Two kinds, and which one stands where is in chapter 6 of POCKET_V2.md */
+.p2-fits {
+  display: inline-grid;
+  justify-items: center;
+}
+.p2-fits > * {
+  grid-area: 1 / 1;
+}
+.p2-fits > i {
+  visibility: hidden;
+  height: 0;
+}
+.p2-fits-both > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+/* The full button */
+.p2-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 48px;
+  height: 48px;
+  padding: 0 10px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font: 400 calc(25 * var(--p2-px))/1 var(--p2-text);
+  white-space: nowrap;
+  clip-path: var(--p2-cut);
+}
+.p2-btn-line {
+  background: none;
+  color: var(--p2-0);
+  box-shadow: inset 0 0 0 3px var(--p2-0);
+}
+.p2-btn-small {
+  min-width: 42px;
+  height: 42px;
+  padding: 0 8px;
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-btn-wide {
+  flex: 1;
+}
+.p2-btn:active {
+  background: var(--p2-1);
+  color: var(--p2-3);
+}
+.p2-btn:disabled {
+  background: var(--p2-1);
+  color: var(--p2-2);
+}
+.p2-btn-line:disabled {
+  background: none;
+  color: var(--p2-2);
+  box-shadow: inset 0 0 0 3px var(--p2-2);
+}
+:is(.p2-page-dark, .p2-credits) .p2-btn {
+  background: var(--p2-3);
+  color: var(--p2-0);
+}
+:is(.p2-page-dark, .p2-credits) .p2-btn-line {
+  background: none;
+  color: var(--p2-3);
+  box-shadow: inset 0 0 0 3px var(--p2-3);
+}
+/* Several of them next to each other */
+.p2-btns {
+  display: flex;
+  gap: 8px;
+  margin: 12px 12px 2px;
+}
+.p2-btns-end {
+  justify-content: flex-end;
+}
+.p2-btns-mid {
+  justify-content: center;
+  padding: 4px 0 10px;
+}
+.p2-btns-form {
+  margin: 10px 0 0;
+}
+/* At the end of a window, and above what it lists */
+.p2-btns-end-of {
+  margin: 8px;
+}
+.p2-btns-top {
+  margin: 8px 8px 0;
+}
+.p2-btns-mark {
+  margin: 4px 6px 5px;
+}
+/* A word with corners around it */
+.p2-word {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 8px;
+  color: inherit;
+  font: 400 calc(23 * var(--p2-px))/1 var(--p2-text);
+  text-align: center;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.p2-word::after {
+  content: '';
+  position: absolute;
+  inset: 4px 0;
+  pointer-events: none;
+  background: linear-gradient(currentColor, currentColor) 0 0 / 9px 3px, linear-gradient(currentColor, currentColor) 0 0 / 3px 9px, linear-gradient(currentColor, currentColor) 100% 0 / 9px 3px, linear-gradient(currentColor, currentColor) 100% 0 / 3px 9px, linear-gradient(currentColor, currentColor) 0 100% / 9px 3px, linear-gradient(currentColor, currentColor) 0 100% / 3px 9px, linear-gradient(currentColor, currentColor) 100% 100% / 9px 3px, linear-gradient(currentColor, currentColor) 100% 100% / 3px 9px;
+  background-repeat: no-repeat;
+}
+.p2-word-after .p2-icon {
+  order: 2;
+}
+.p2-word-main {
+  margin-left: 14px;
+}
+.p2-word-main::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -14px;
+  margin-top: -7px;
+  border: solid transparent;
+  border-width: 7px 0 7px 10px;
+  border-left-color: currentColor;
+}
+.p2-word:active {
+  background: var(--p2-2);
+}
+.p2-word:disabled {
+  color: var(--p2-2);
+}
+.p2-words {
+  display: flex;
+  align-items: center;
+  gap: 0 20px;
+  flex-wrap: wrap;
+}
+/* In a box, below the text that belongs to them */
+.p2-words-in {
+  padding: 0 6px 4px;
+}
+/* By themselves: the first all the way to the left, the last all the way to the right. One is in the middle, two are both on the left */
+.p2-words-alone {
+  justify-content: space-between;
+  margin: 11px 12px 0;
+}
+.p2-words-alone > :only-child {
+  margin-inline: auto;
+}
+.p2-words-alone > :nth-child(2):last-child {
+  margin-right: auto;
+}
+/* Four of them don't fit next to each other */
+.p2-words-four {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  justify-items: start;
+  gap: 3px 26px;
+}
+/* Three of them next to each other need 344 points. On a narrower phone they get smaller, and only then a second row */
+@media (max-width: 383px) {
+  .p2-word {
+    gap: 5px;
+    padding: 0 6px;
+    font-size: calc(21 * var(--p2-px));
+  }
+  .p2-words {
+    gap: 0 10px;
+  }
+}
+@media (max-width: 339px) {
+  .p2-word {
+    padding: 0 5px;
+    font-size: calc(18 * var(--p2-px));
+  }
+  .p2-words {
+    gap: 0 7px;
+  }
+}
+/* The thin frame */
+.p2-framed {
+  display: flex;
+  justify-content: center;
+  padding: 9px 0 11px;
+}
+.p2-frame {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 10px 0 13px;
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+  clip-path: var(--p2-cut);
+  font: 400 calc(22 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-frame:active {
+  background: var(--p2-2);
+}
+/* A box that opens a list */
+.p2-select {
+  position: relative;
+  display: inline-flex;
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.p2-select-box {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  height: 42px;
+  padding: 0 5px 0 10px;
+  background: var(--p2-3);
+  color: inherit;
+  border: 3px solid currentColor;
+  font: 400 calc(23 * var(--p2-px))/1 var(--p2-text);
+  text-align: left;
+  white-space: nowrap;
+}
+.p2-select-box .p2-fits {
+  flex: 1;
+  align-items: center;
+  justify-items: start;
+  min-width: 0;
+  overflow: hidden;
+}
+.p2-select-box .p2-fits > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Where there is room for a second line. The box is as high as the longest of its choices */
+.p2-set .p2-select-box,
+.p2-folders-new .p2-select-box {
+  height: auto;
+  min-height: 42px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  white-space: normal;
+}
+.p2-set .p2-select-box .p2-fits > i,
+.p2-folders-new .p2-select-box .p2-fits > i {
+  height: auto;
+}
+.p2-set .p2-select-box .p2-fits > span,
+.p2-folders-new .p2-select-box .p2-fits > span {
+  overflow: visible;
+}
+/* Another language changes every word on the page anyway, so this box is only as high as the name in it */
+.p2-set[data-entry='language'] .p2-select-box .p2-fits > i {
+  height: 0;
+}
+.p2-select-open {
+  z-index: 13;
+}
+.p2-select-open .p2-select-box {
+  position: relative;
+  z-index: 1;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  border-color: var(--p2-0);
+}
+.p2-select-away {
+  position: fixed;
+  inset: 0;
+}
+.p2-select-list {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  right: 0;
+  left: 0;
+  min-width: max-content;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+  box-shadow: 0 0 0 2px var(--p2-3), 5px 6px 0 2px var(--p2-1);
+  font-size: calc(23 * var(--p2-px));
+  scrollbar-width: none;
+}
+.p2-select-up {
+  top: auto;
+  bottom: 100%;
+}
+.p2-select-list button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 41px;
+  padding: 0 10px 0 25px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+.p2-select-list .on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-select-own form {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0 4px 8px;
+}
+.p2-select-own .p2-field {
+  flex: 1;
+  width: 96px;
+  min-width: 0;
+  height: 40px;
+  min-height: 0;
+}
+.p2-select-own .p2-ib::before {
+  display: none !important;
+}
+.p2-select-list .on::before,
+.p2-select-list button:active::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  margin-top: -7px;
+  border: solid transparent;
+  border-width: 7px 0 7px 10px;
+  border-left-color: currentColor;
+}
+/* The small switch */
+.p2-flip {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 48px;
+  height: 27px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+}
+.p2-flip::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: 17px;
+  background: var(--p2-1);
+}
+.p2-flip-on {
+  background: var(--p2-0);
+}
+.p2-flip-on::before {
+  right: 2px;
+  left: auto;
+  background: var(--p2-3);
+}
+.p2-flip-mini {
+  width: 44px;
+  height: 25px;
+}
+/* Choices side by side */
+.p2-sides {
+  display: inline-flex;
+  flex: none;
+  color: var(--p2-0);
+  border: 3px solid currentColor;
+}
+.p2-sides button {
+  flex: 1 1 auto;
+  min-height: 32px;
+  padding: 2px 7px 0;
+  color: inherit;
+  font: 400 calc(21 * var(--p2-px))/1 var(--p2-text);
+  text-align: center;
+  white-space: nowrap;
+}
+.p2-sides button + button {
+  border-left: 3px solid currentColor;
+}
+.p2-sides .on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-sides .on + button {
+  border-left-color: var(--p2-0);
+}
+
+/* ---------- what everything on the display is made of */
+.p2-top *,
+.p2-hand *,
+.p2-full *,
+.p2-over *,
+#content * {
+  -webkit-tap-highlight-color: transparent;
+}
+.p2-cover {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: var(--p2-2);
+  border: 2px solid var(--p2-0);
+  aspect-ratio: 1;
+}
+.p2-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: url(#pocket2-cover);
+}
+.p2-cover-none {
+  display: grid;
+  place-items: center;
+  color: var(--p2-1);
+}
+.p2-cover-none .p2-icon {
+  width: 58%;
+  height: 58%;
+}
+.p2-hp {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 12px;
+  padding: 2px;
+  background: var(--p2-0);
+}
+.p2-hp i {
+  flex: 1;
+  background: var(--p2-1);
+}
+.p2-hp i.f {
+  background: var(--p2-3);
+}
+.p2-box {
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+  box-shadow: inset 0 0 0 2px var(--p2-3), inset 0 0 0 4px var(--p2-1);
+  padding: 11px 12px;
+}
+.p2-h {
+  margin: 14px 0 10px;
+  padding: 7px 8px 6px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(26 * var(--p2-px));
+  line-height: 1;
+  text-align: center;
+}
+.p2-note {
+  padding: 8px 12px;
+  color: var(--p2-1);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.p2-note-big {
+  padding: 36px 16px;
+  font-size: calc(26 * var(--p2-px));
+}
+
+.p2-pick.on::before,
+.p2-pick:active::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  margin-top: -7px;
+  border: solid transparent;
+  border-width: 7px 0 7px 10px;
+  border-left-color: currentColor;
+}
+
+.p2-link {
+  min-height: 36px;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline 2px dotted;
+  text-underline-offset: 4px;
+}
+
+.p2-field {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+  border-radius: 0;
+  outline: none;
+  font: 400 calc(23 * var(--p2-px))/1.1 var(--p2-text);
+}
+.p2-field::placeholder {
+  color: var(--p2-1);
+}
+.p2-field::-webkit-search-cancel-button {
+  width: 18px;
+  height: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--p2-0);
+  clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+}
+/* A box that opens the phone's own calendar or clock */
+.p2-native {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 10px;
+  color: inherit;
+  border: 3px solid currentColor;
+  font: inherit;
+}
+.p2-native input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+/* Something quiet at the end of a window */
+.p2-quiet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 46px;
+  margin-top: 6px;
+  color: var(--p2-1);
+  font: 400 calc(22 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-field:focus {
+  background: #dfe9b6;
+}
+.p2-stars {
+  display: inline-flex;
+  gap: 3px;
+}
+.p2-stars-pick {
+  gap: 7px;
+  padding: 8px 0;
+}
+.p2-star {
+  position: relative;
+  display: block;
+}
+.p2-star-off {
+  color: var(--p2-2);
+}
+.p2-star-on {
+  position: absolute;
+  inset: 0 auto 0 0;
+  overflow: hidden;
+  color: var(--p2-0);
+}
+.p2-start {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: 12px 10px;
+  padding: 12px 10px 7px;
+  text-align: center;
+}
+.p2-table {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 14px;
+  margin: 0;
+  padding: 0 12px;
+}
+.p2-book .p2-table {
+  grid-template-columns: 86px 1fr;
+}
+.p2-table dt {
+  padding-top: 8px;
+  color: var(--p2-1);
+}
+.p2-table dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.p2-story {
+  display: -webkit-box;
+  width: calc(100% - 24px);
+  margin: 10px 12px 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--p2-0);
+  font: 400 calc(21 * var(--p2-px))/1.12 var(--p2-text);
+  text-align: left;
+  white-space: pre-line;
+}
+.p2-story-all {
+  display: block;
+}
+
+/* ---------- windows: pop-ups on the display. The buttons stay free */
+.p2-over {
+  --p2-under: calc(env(safe-area-inset-bottom) + var(--p2-hand) + 21px);
+  position: fixed;
+  z-index: 70;
+  top: calc(env(safe-area-inset-top) + 31px);
+  right: 23px;
+  bottom: var(--p2-under);
+  left: 23px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 10px;
+  background: var(--p2-checks);
+  color: var(--p2-0);
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+.p2-over-top {
+  z-index: 75;
+}
+/* The phone's keyboard comes up over the buttons and a little further, so a window you type in moves up. It stays there until
+   it closes: if it slid back when you leave the field, the button you are about to press would slide away too. Around it, the
+   display stays dark all the way down, because the keyboard can be gone before the window is */
+.p2-over-typing {
+  padding-bottom: calc(46vh - var(--p2-under) + 12px) !important;
+}
+/* The big player's display reaches further down, and that of the page for signing in as well */
+html.p2-big .p2-over {
+  --p2-under: calc(env(safe-area-inset-bottom) + var(--p2-low) + 11px);
+}
+html.p2-signing .p2-over {
+  --p2-under: calc(env(safe-area-inset-bottom) + 20px);
+}
+html.p2-signing .p2-says {
+  bottom: calc(env(safe-area-inset-bottom) + 20px);
+}
+.p2-over-bottom {
+  align-items: flex-end;
+  padding: 0;
+}
+.p2-over-right {
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 0;
+}
+.p2-win {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 100%;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  box-shadow: inset 0 0 0 2px var(--p2-3), inset 0 0 0 4px var(--p2-1);
+  padding: 5px;
+}
+.p2-over-right .p2-win {
+  width: 74%;
+}
+.p2-over-full .p2-win {
+  height: 100%;
+}
+.p2-over-full .p2-win-body {
+  flex: 1;
+}
+/* Only over the lower part, so that you see what changes above it */
+.p2-over-low {
+  top: calc(env(safe-area-inset-top) + min(190px, 21vh));
+  padding: 0;
+  background: none;
+}
+.p2-over-low::after {
+  display: none;
+}
+.p2-over-low .p2-win {
+  align-self: end;
+  max-height: 100%;
+}
+.p2-win-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-win-head b {
+  flex: 1;
+  min-width: 0;
+  padding-left: 11px;
+  overflow: hidden;
+  font-size: calc(26 * var(--p2-px));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-win-head .p2-win-long {
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-win-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.p2-win-top {
+  flex: none;
+  padding: 8px 8px 4px;
+}
+.p2-win-top textarea {
+  height: 64px;
+  min-height: 0;
+}
+.p2-win-body .p2-win-top .p2-sets {
+  padding: 0;
+}
+.p2-own-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 7px;
+}
+.p2-own-time .p2-field {
+  flex: 1;
+  min-width: 0;
+}
+.p2-chips {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 3px dotted var(--p2-1);
+}
+
+.p2-win-foot {
+  flex: none;
+  padding: 6px 10px 8px;
+  border-top: 3px dotted var(--p2-1);
+  color: var(--p2-1);
+}
+.p2-win-foot .p2-btns {
+  margin: 6px 6px 2px;
+}
+.p2-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 4px;
+}
+/* The foot of the menu. As much room above "Custom themes" as below it */
+.p2-menu-foot {
+  flex: none;
+  padding: 0 10px 9px;
+  color: var(--p2-0);
+  border-top: 3px dotted var(--p2-1);
+}
+.p2-themes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 66px;
+}
+.p2-themes .p2-link {
+  min-height: 44px;
+  font: 400 calc(24 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-flip-hold {
+  display: grid;
+  place-items: center;
+  min-width: 48px;
+  min-height: 48px;
+  margin-right: -2px;
+}
+.p2-menu-server {
+  padding-top: 12px;
+  border-top: 3px dotted var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+  line-height: 1.1;
+}
+.p2-menu-server > p {
+  text-align: center;
+}
+.p2-menu-server small {
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-menu-server .dim {
+  color: var(--p2-1);
+  opacity: 0.75;
+}
+.p2-menu-server > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.p2-picks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-pick {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 1px 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px 6px 22px;
+  color: var(--p2-0);
+  font: 400 calc(24 * var(--p2-px))/1 var(--p2-text);
+  text-align: left;
+}
+.p2-pick.on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-pick-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.p2-pick small {
+  font-size: calc(21 * var(--p2-px));
+}
+/* Two choices next to their name, or below it when there is no room */
+.p2-pick-sides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+.p2-pick-sides .p2-pick-name {
+  flex: 1 1 70px;
+}
+.p2-pick > .p2-icon {
+  margin-right: 3px;
+}
+.p2-picks-signs .p2-pick > i:not(.p2-flip) {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+}
+.p2-pick em {
+  grid-column: 1 / -1;
+  font-size: calc(20 * var(--p2-px));
+  font-style: normal;
+  color: var(--p2-1);
+}
+.p2-pick.on em {
+  color: var(--p2-2);
+}
+.p2-line {
+  display: flex;
+  align-items: center;
+}
+.p2-line .p2-pick {
+  flex: 1;
+  min-width: 0;
+}
+.p2-day {
+  padding: 10px 10px 2px;
+  color: var(--p2-1);
+}
+.p2-dial {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+}
+.p2-dial b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(40 * var(--p2-big));
+}
+.p2-dial button {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 46px;
+  padding: 0 0 4px;
+  color: inherit;
+  border: 3px solid var(--p2-0);
+  font: 400 calc(40 * var(--p2-big))/1 var(--p2-text);
+  touch-action: manipulation;
+  user-select: none;
+}
+.p2-dial button:active {
+  background: var(--p2-2);
+}
+.p2-dial button:disabled {
+  color: var(--p2-2);
+  border-color: var(--p2-2);
+}
+.p2-ask-title {
+  padding: 10px 12px 0;
+  font-size: calc(26 * var(--p2-px));
+}
+.p2-ask {
+  padding: 10px 12px;
+  font-size: calc(24 * var(--p2-px));
+  white-space: pre-line;
+}
+.p2-answers {
+  justify-content: flex-end;
+  padding: 2px 12px 7px;
+}
+.p2-says {
+  position: fixed;
+  z-index: 80;
+  right: 23px;
+  bottom: calc(env(safe-area-inset-bottom) + var(--p2-hand) + 21px);
+  left: 23px;
+  font: 400 calc(23 * var(--p2-px))/1.08 var(--p2-text);
+}
+/* Never in the way of a question or of the player's buttons */
+html.modal-open .p2-says,
+html.p2-big .p2-says {
+  top: calc(env(safe-area-inset-top) + 80px);
+  bottom: auto;
+}
+.p2-say {
+  display: flex;
+  align-items: center;
+  padding: 4px 6px;
+}
+.p2-say-text {
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-height: 48px;
+  align-items: center;
+  padding: 6px;
+  color: inherit;
+  text-align: left;
+}
+.p2-say-text b {
+  font-size: calc(30 * var(--p2-big));
+}
+.p2-news {
+  position: fixed;
+  z-index: 60;
+  right: 23px;
+  bottom: calc(env(safe-area-inset-bottom) + var(--p2-hand) + 21px);
+  left: 23px;
+  padding: 12px 12px 8px;
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+.p2-news p {
+  padding-right: 34px;
+}
+.p2-news p b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: calc(24 * var(--p2-px));
+  font-weight: 400;
+}
+.p2-news > .p2-ib {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.p2-news > div {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 9px;
+}
+/* Two answers, and neither is the right one */
+.p2-where-on {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  padding: 12px 10px 10px;
+  font-size: calc(24 * var(--p2-px));
+  text-align: center;
+}
+.p2-where-on p + p {
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-where-on p + .p2-word {
+  margin-top: 8px;
+}
+
+/* ---------- what you hold in your hand */
+.p2-hand {
+  position: relative;
+  height: calc(var(--p2-hand) + env(safe-area-inset-bottom));
+  margin: 10px -12px 0;
+  /* clip: the focus of a keyboard or a screen reader can't push the panel up by a few pixels */
+  overflow: hidden;
+  overflow: clip;
+  background: linear-gradient(var(--p2-case-light), var(--p2-case) 30%, var(--p2-case-dark));
+  border-radius: 26px 26px 0 0;
+  box-shadow: 0 -10px 22px rgba(0, 0, 0, 0.32), inset 0 2px 0 var(--p2-case-edge);
+}
+.p2-mini ~ .p2-idle {
+  display: none;
+}
+/* Two lines to pull it by */
+.p2-grip {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: grid;
+  gap: 4px;
+  align-content: center;
+  justify-items: center;
+  height: 23px;
+  touch-action: none;
+}
+.p2-grip i {
+  width: 46px;
+  height: 3px;
+  background: var(--p2-case-text);
+  border-radius: 2px;
+  opacity: 0.75;
+}
+.p2-hand .p2-strip {
+  touch-action: none;
+}
+.p2-hand-low .p2-pad {
+  visibility: hidden;
+}
+.p2-strip {
+  position: absolute;
+  z-index: 1;
+  top: 23px;
+  right: 12px;
+  left: 12px;
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 8px solid var(--p2-bezel);
+  border-radius: 10px;
+  font: 400 calc(21 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-strip-in {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 52px;
+  padding: 0 8px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-strip .p2-cover {
+  flex: none;
+  width: 42px;
+}
+.p2-strip-text {
+  flex: 1;
+  min-width: 0;
+}
+.p2-strip-text b {
+  display: block;
+  margin-bottom: 5px;
+  overflow: hidden;
+  font-size: calc(23 * var(--p2-px));
+  line-height: 1.05;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-strip-times {
+  flex: none;
+  font-size: calc(20 * var(--p2-px));
+  text-align: right;
+}
+/* The panel is down: title and time in one line, the bar below them, and two buttons that look like something to press */
+.p2-strip-low {
+  display: flex;
+  align-items: center;
+  padding-right: 5px;
+}
+.p2-strip-low .p2-strip-in {
+  flex: 1;
+  min-width: 0;
+}
+.p2-strip-low .p2-strip-text b {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.p2-strip-low .p2-strip-text b > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.p2-strip-low .p2-strip-text small {
+  flex: none;
+  font-size: calc(21 * var(--p2-px));
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.p2-raised {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 58px;
+  height: 46px;
+  margin-left: 8px;
+  padding-bottom: 6px;
+  background: var(--p2-0);
+  color: var(--p2-0);
+  clip-path: var(--p2-cut);
+  font: 400 calc(23 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-raised::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 3px 3px 9px;
+  background: linear-gradient(var(--p2-3) 3px, var(--p2-2) 0);
+}
+.p2-raised-back {
+  width: 52px;
+  margin-left: 0;
+}
+.p2-raised:active {
+  padding: 4px 0 0;
+}
+.p2-raised:active::before {
+  inset: 7px 3px 3px;
+  background: var(--p2-2);
+}
+.p2-raised:disabled {
+  opacity: 0.45;
+}
+.p2-alarm {
+  position: absolute;
+  z-index: 41;
+  top: 5px;
+  left: 8px;
+  width: 42px;
+  height: 42px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font: 400 calc(38 * var(--p2-big))/1 var(--p2-text);
+}
+.p2-pad {
+  position: absolute;
+  right: 0;
+  /* Goes down with the panel, and a little further, so nothing of it is left to see at the end */
+  bottom: calc((env(safe-area-inset-bottom) - var(--p2-drop) - var(--p2-gone) * (18px + env(safe-area-inset-bottom))) / var(--p2-small));
+  left: 0;
+  height: 176px;
+  color: var(--p2-case-text);
+  font: 700 calc(12 * var(--p2-big))/1 var(--p2-print);
+  zoom: var(--p2-small);
+}
+.p2-dpad {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  width: 132px;
+  height: 132px;
+}
+.p2-dpad i {
+  position: absolute;
+  background: linear-gradient(145deg, #3a3a46, #1c1c24);
+  border-radius: 7px;
+  box-shadow: 0 5px 0 #14141a, 0 9px 12px rgba(0, 0, 0, 0.45), inset 0 2px 1px #5b5b6b;
+}
+.p2-dpad-v {
+  top: 0;
+  bottom: 0;
+  left: 33.3%;
+  width: 33.4%;
+}
+.p2-dpad-h {
+  top: 33.3%;
+  right: 0;
+  left: 0;
+  height: 33.4%;
+}
+.p2-dpad-h::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: 34%;
+  width: 32%;
+  background: #29292f;
+}
+.p2-dpad u {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px;
+  border-radius: 50%;
+  background: radial-gradient(#1c1c24, #33333e);
+}
+.p2-arm {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  color: #fff;
+  font: 700 calc(14 * var(--p2-big))/1 var(--p2-print);
+}
+.p2-arm:disabled {
+  color: #6d6d7c;
+}
+.p2-arm:active:not(:disabled) {
+  transform: translateY(3px);
+  color: #ffe9a8;
+}
+.p2-arm-up {
+  top: -2px;
+  left: 43px;
+}
+.p2-arm-down {
+  bottom: -2px;
+  left: 43px;
+}
+.p2-arm-left {
+  top: 43px;
+  left: -2px;
+}
+.p2-arm-right {
+  top: 43px;
+  right: -2px;
+}
+.p2-ab {
+  position: absolute;
+  top: 13px;
+  right: 14px;
+  display: flex;
+  gap: 15px;
+  transform: rotate(-17deg);
+}
+/* Every button has its place. The word below it stands in the middle, however long it is, and moves nothing */
+.p2-key,
+.p2-pill {
+  display: grid;
+  justify-items: center;
+}
+.p2-key {
+  grid-template-columns: 68px;
+}
+.p2-round {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, #fffdf5, #e2dcca 72%);
+  box-shadow: 0 6px 0 #a79f8a, 0 11px 13px rgba(0, 0, 0, 0.45);
+  color: #2a2140;
+}
+.p2-round:active:not(:disabled) {
+  transform: translateY(5px);
+  box-shadow: 0 1px 0 #a79f8a, 0 4px 6px rgba(0, 0, 0, 0.45);
+}
+.p2-round:disabled {
+  color: #b8b09a;
+}
+.p2-round .p2-icon {
+  transform: rotate(17deg);
+}
+.p2-key small {
+  margin-top: 13px;
+  font: inherit;
+  white-space: nowrap;
+}
+.p2-pills {
+  position: absolute;
+  bottom: 9px;
+  left: 50%;
+  display: flex;
+  gap: 4px;
+  margin-left: -91px;
+  transform: rotate(-17deg);
+}
+.p2-pill {
+  grid-template-columns: 65px;
+  padding: 12px 0 4px;
+  color: inherit;
+  font: inherit;
+}
+.p2-pill i {
+  width: 56px;
+  height: 16px;
+  border-radius: 9px;
+  background: linear-gradient(#4a4a57, #23232b);
+  box-shadow: 0 3px 0 #15151b;
+}
+.p2-pill:active:not(:disabled) i {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #15151b;
+}
+.p2-pill small {
+  margin-top: 8px;
+  font: inherit;
+  white-space: nowrap;
+}
+.p2-speaker {
+  position: absolute;
+  right: 18px;
+  bottom: -6px;
+  display: flex;
+  gap: 8px;
+  transform: rotate(-17deg);
+}
+.p2-speaker i {
+  width: 6px;
+  height: 40px;
+  border-radius: 3px;
+  background: var(--p2-case-hole);
+}
+/* Small rubber keys with their names printed below, only when the phone lies on its side */
+.p2-rubbers {
+  display: none;
+}
+.p2-mini.p2-hold .p2-pad {
+  opacity: 0.75;
+}
+@media (max-height: 760px) {
+  .p2-hand .p2-pad {
+    height: 164px;
+  }
+}
+
+/* Times that run. With digits of equal width nothing beside them twitches every second */
+.p2-pad,
+.p2-moon,
+.p2-times,
+.p2-slide-says,
+.p2-strip-times {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Home */
+.p2-home,
+.p2-page {
+  position: relative;
+  padding-bottom: 22px;
+}
+.p2-tick {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 8px;
+}
+.p2-tick i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  background: var(--p2-0);
+  animation: p2-blink 0.8s steps(1) infinite;
+}
+.p2-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 202px;
+  overflow: hidden;
+  /* A sky and a hill, so the cover has somewhere to stand */
+  background: linear-gradient(transparent 158px, var(--p2-0) 158px 161px, var(--p2-1) 161px), radial-gradient(circle at 18% 168px, var(--p2-1) 0 62px, transparent 63px), radial-gradient(circle at 50% 196px, var(--p2-1) 0 74px, transparent 75px), conic-gradient(var(--p2-3) 25%, var(--p2-2) 0 50%, var(--p2-3) 0 75%, var(--p2-2) 0) 0 0 / 6px 6px;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-stage-cover {
+  position: absolute;
+  top: 15px;
+  right: 16px;
+  width: 162px;
+}
+.p2-stage-open {
+  display: block;
+  width: 100%;
+  color: inherit;
+}
+/* The small X in the corner of the cover, with a light edge where it lies on the picture */
+.p2-stage-x {
+  position: absolute;
+  z-index: 3;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0 0 3px 3px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  border: solid var(--p2-3);
+  border-width: 0 0 4px 4px;
+}
+.p2-stage-cover .p2-cover {
+  overflow: visible;
+  border-width: 3px;
+  box-shadow: 0 0 0 4px var(--p2-3), 0 0 0 8px var(--p2-0);
+}
+.p2-stage-box {
+  position: relative;
+  width: calc(100% - 200px);
+  max-height: 178px;
+  margin-left: 8px;
+  padding: 10px;
+  overflow: hidden;
+}
+.p2-stage-box h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(26 * var(--p2-big));
+  line-height: 0.92;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.p2-stage-box p {
+  margin: 5px 0;
+  font-size: calc(20 * var(--p2-big));
+  line-height: 1;
+}
+.p2-stage-author {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.p2-stage-menu {
+  border-width: 0 0 3px;
+  padding: 11px 8px 6px;
+}
+.p2-btns-in {
+  margin: 4px 6px 5px;
+}
+/* On its side everything up to the buttons is there without moving the page */
+@media (orientation: landscape) and (max-height: 520px) {
+  .p2-stage {
+    height: 156px;
+    background-position: 0 -46px, 0 -34px, 0 -34px, 0 0;
+  }
+  .p2-stage-cover {
+    top: 14px;
+    width: 126px;
+  }
+  .p2-stage-box {
+    width: calc(100% - 166px);
+    max-height: 150px;
+  }
+  .p2-stage-menu {
+    padding-top: 8px;
+  }
+}
+.p2-greeting {
+  padding: 0 12px 2px;
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-members {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 10px 9px 2px;
+  list-style: none;
+}
+.p2-members li {
+  min-width: 0;
+}
+.p2-members button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-members .p2-cover {
+  flex: none;
+  width: 52px;
+}
+.p2-members button > span:last-child {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.p2-members b {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-members small {
+  font-size: calc(20 * var(--p2-px));
+}
+
+/* A shelf: the frame wanders over the covers */
+.p2-reel-row {
+  display: flex;
+  gap: 10px;
+  padding: 4px 10px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.p2-reel-item {
+  position: relative;
+  flex: none;
+  width: 104px;
+}
+.p2-reel-cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+}
+.p2-reel-cover > em,
+.p2-chest em,
+.p2-faces em,
+.p2-card em,
+.p2-sheet-cover em {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: 0;
+  padding: 4px 6px 3px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(20 * var(--p2-px));
+  font-style: normal;
+  line-height: 0.9;
+}
+/* Covers on top of each other */
+.p2-pile {
+  position: relative;
+  display: block;
+  padding: 0 calc(var(--by, 5px) * 2) calc(var(--by, 5px) * 2) 0;
+}
+.p2-pile-1 {
+  padding: 0;
+}
+.p2-pile-2 {
+  padding: 0 var(--by, 5px) var(--by, 5px) 0;
+}
+.p2-pile > .p2-cover:nth-child(1) {
+  position: relative;
+  z-index: 3;
+}
+.p2-pile > .p2-cover:nth-child(2) {
+  position: absolute;
+  z-index: 2;
+  inset: var(--by, 5px);
+  aspect-ratio: auto;
+}
+.p2-pile > .p2-cover:nth-child(3) {
+  position: absolute;
+  z-index: 1;
+  inset: calc(var(--by, 5px) * 2) 0 0 calc(var(--by, 5px) * 2);
+  aspect-ratio: auto;
+}
+.p2-pile-2 > .p2-cover:nth-child(2) {
+  inset: var(--by, 5px) 0 0 var(--by, 5px);
+}
+/* A light edge, so that they can be told apart */
+.p2-pile > .p2-cover:nth-child(1):not(:only-child),
+.p2-pile > .p2-cover:nth-child(2) {
+  box-shadow: 2px 2px 0 var(--p2-3);
+}
+.p2-reel-pile {
+  padding: 0 14px 14px 0;
+}
+.p2-reel-pile .p2-cover:not(:first-child) {
+  position: absolute;
+  z-index: -1;
+  top: 7px;
+  right: 7px;
+  bottom: 7px;
+  left: 7px;
+  aspect-ratio: auto;
+}
+.p2-reel-pile .p2-cover:nth-child(3) {
+  top: 14px;
+  right: 0;
+  bottom: 0;
+  left: 14px;
+}
+.p2-reel-item .p2-hp {
+  margin-top: 4px;
+}
+.p2-reel-item.on::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  --c: linear-gradient(var(--p2-0), var(--p2-0));
+  background: var(--c) 0 0 / 22px 5px no-repeat, var(--c) 0 0 / 5px 22px no-repeat, var(--c) 100% 0 / 22px 5px no-repeat, var(--c) 100% 0 / 5px 22px no-repeat, var(--c) 0 100% / 22px 5px no-repeat, var(--c) 0 100% / 5px 22px no-repeat, var(--c) 100% 100% / 22px 5px no-repeat, var(--c) 100% 100% / 5px 22px no-repeat;
+}
+.p2-reel-line {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+}
+.p2-reel-says {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p2-1);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-reel-says b {
+  color: var(--p2-0);
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-play {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  color: inherit;
+}
+.p2-rate {
+  padding: 2px 12px 0;
+}
+.p2-rate .p2-stars-pick {
+  display: inline-flex;
+}
+
+/* ---------- lists */
+.p2-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  min-height: 46px;
+  padding: 1px 8px;
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-tools-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(25 * var(--p2-px));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 0.95;
+}
+.p2-tools-title small {
+  display: block;
+  margin-top: 1px;
+  color: var(--p2-1);
+  font-size: calc(18 * var(--p2-px));
+  line-height: 0.9;
+}
+/* As high as the bar is anyway */
+.p2-tools .p2-btn {
+  height: 38px;
+  padding: 0 12px;
+  font-size: calc(22 * var(--p2-px));
+}
+.p2-tools .p2-field {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  margin: 4px 6px 4px 0;
+}
+.p2-tools-lists {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 9px 10px;
+}
+.p2-tools-lists .p2-select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.p2-tools-lists .p2-select-box {
+  gap: 3px;
+  padding-right: 3px;
+}
+.p2-back {
+  padding: 0;
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-rows,
+.p2-chest,
+.p2-faces,
+.p2-episodes,
+.p2-levels,
+.p2-files,
+.p2-voices,
+.p2-week,
+.p2-top-ten,
+.p2-trail {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-row {
+  display: flex;
+  align-items: center;
+  min-height: 72px;
+  padding: 0 8px;
+  border-bottom: 3px dotted var(--p2-1);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 78px;
+}
+.p2-row.on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 7px 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-row-main > .p2-cover {
+  flex: none;
+  width: 58px;
+}
+.p2-row-pile {
+  position: relative;
+  flex: none;
+  width: 62px;
+  height: 62px;
+}
+.p2-row-pile .p2-cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 50px;
+}
+.p2-row-pile .p2-cover:nth-child(1) {
+  z-index: 2;
+}
+.p2-row-pile .p2-cover:nth-child(2) {
+  z-index: 1;
+  top: 6px;
+  left: 6px;
+}
+.p2-row-pile .p2-cover:nth-child(3) {
+  top: 12px;
+  left: 12px;
+}
+.p2-row-one .p2-cover {
+  width: 62px;
+}
+.p2-row-text {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+.p2-row-text b {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: calc(25 * var(--p2-px));
+  line-height: 0.95;
+}
+.p2-row-text i {
+  font-style: normal;
+}
+.p2-row-text small {
+  overflow: hidden;
+  font-size: calc(20 * var(--p2-px));
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-row-text .p2-calm {
+  color: var(--p2-1);
+}
+.p2-row-how {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.p2-row-how .p2-hp {
+  flex: 0 1 110px;
+}
+/* Links of their own, below the text */
+.p2-row-more {
+  position: relative;
+}
+.p2-row-more .p2-row-text {
+  padding-bottom: 27px;
+}
+.p2-row-below {
+  position: absolute;
+  right: 60px;
+  bottom: 5px;
+  left: 81px;
+}
+.p2-row.on .p2-hp {
+  background: var(--p2-3);
+}
+.p2-row.on .p2-hp i {
+  background: var(--p2-2);
+}
+.p2-row.on .p2-hp i.f {
+  background: var(--p2-0);
+}
+.p2-row-stars {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-row em {
+  font-size: calc(24 * var(--p2-px));
+  font-style: normal;
+}
+.p2-row-broken {
+  color: var(--p2-1);
+}
+.p2-chest {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 14px 9px;
+  padding: 12px 10px;
+}
+.p2-chest li {
+  position: relative;
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 158px;
+}
+.p2-chest li > button:first-child {
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-chest em {
+  bottom: auto;
+  top: 0;
+}
+.p2-chest .p2-hp {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 11px;
+  padding: 2px 2px 0;
+}
+.p2-chest-cover {
+  position: relative;
+  display: block;
+}
+.p2-chest .p2-pile {
+  --by: 4.5px;
+}
+.p2-chest .p2-pile > em {
+  right: calc(var(--by) * 2);
+  z-index: 4;
+}
+.p2-chest .p2-pile > .p2-hp {
+  right: calc(var(--by) * 2);
+  bottom: calc(var(--by) * 2);
+  z-index: 4;
+}
+.p2-chest b,
+.p2-chest small {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-chest small {
+  margin-top: 3px;
+  color: var(--p2-1);
+  font-size: calc(19 * var(--p2-px));
+}
+.p2-chest li.on > button:first-child {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-stacks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 12px 9px;
+  margin: 0;
+  padding: 12px 11px 22px;
+  list-style: none;
+}
+.p2-stacks li {
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 164px;
+}
+.p2-stacks button {
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-stacks .p2-cover {
+  border-width: 3px;
+}
+.p2-stacks em {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 2px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(18 * var(--p2-px));
+  font-style: normal;
+  line-height: 0.9;
+}
+.p2-stacks .p2-stacks-stars {
+  top: auto;
+  right: 10px;
+  bottom: 10px;
+  left: auto;
+}
+.p2-stacks .p2-pile-1 .p2-stacks-stars {
+  right: 0;
+  bottom: 0;
+}
+.p2-stacks .p2-pile-2 .p2-stacks-stars {
+  right: 5px;
+  bottom: 5px;
+}
+.p2-stacks b {
+  display: -webkit-box;
+  margin-top: 4px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: calc(21 * var(--p2-px));
+  line-height: 0.92;
+  overflow-wrap: anywhere;
+}
+.p2-stacks .p2-hp {
+  height: 10px;
+  margin-top: 3px;
+}
+/* An open box, and what looks out of it */
+.p2-boxes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 15px 13px;
+  margin: 0;
+  padding: 12px 11px 22px;
+  list-style: none;
+}
+.p2-boxes li {
+  min-width: 0;
+}
+.p2-boxes button {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 136px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-boxes .p2-cover {
+  position: absolute;
+  width: 88px;
+  border-width: 3px;
+}
+.p2-boxes .p2-cover:nth-child(1) {
+  z-index: 2;
+  top: 9px;
+  left: 7px;
+}
+.p2-boxes .p2-cover:nth-child(2) {
+  z-index: 1;
+  top: 0;
+  left: 41px;
+}
+.p2-boxes .p2-cover:nth-child(3) {
+  top: 13px;
+  right: 7px;
+  width: 70px;
+}
+.p2-boxes-front {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 11px 9px 9px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  box-shadow: inset 0 5px 0 var(--p2-2), 0 4px 0 var(--p2-1);
+}
+.p2-boxes b {
+  display: block;
+  margin-bottom: 4px;
+  overflow: hidden;
+  font-size: calc(22 * var(--p2-px));
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-boxes small {
+  display: block;
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+  line-height: 1;
+}
+.p2-faces {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.p2-faces button {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  color: inherit;
+  font: inherit;
+}
+.p2-faces .p2-cover {
+  border-width: 3px;
+}
+.p2-faces .p2-cover img {
+  object-fit: cover;
+}
+.p2-faces b {
+  display: block;
+  min-height: 42px;
+  margin-top: 6px;
+  line-height: 0.95;
+}
+.p2-faces em {
+  top: 8px;
+  right: 8px;
+  bottom: auto;
+}
+.p2-faces button:active {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+
+/* A series is a trail from book to book */
+.p2-trail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 63px 0;
+  padding: 60px 6px 60px;
+}
+.p2-stop {
+  position: relative;
+  padding: 0 9px;
+}
+.p2-stop > button:first-child {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+}
+.p2-stop::before {
+  content: '';
+  position: absolute;
+  border: 0 dotted var(--p2-1);
+}
+.p2-stop.to-right::before,
+.p2-stop.to-left::before {
+  top: 50%;
+  width: 100%;
+  border-top-width: 6px;
+}
+.p2-stop.to-right::before {
+  left: 50%;
+}
+.p2-stop.to-left::before {
+  right: 50%;
+}
+.p2-stop.to-down::before {
+  top: 50%;
+  left: calc(50% - 3px);
+  height: calc(100% + 63px);
+  border-left-width: 6px;
+}
+.p2-stop.done::before {
+  border-color: var(--p2-0);
+  border-style: solid;
+}
+.p2-stop .p2-cover {
+  border-width: 3px;
+}
+/* The book he stands at */
+.p2-stop.here .p2-cover {
+  z-index: 2;
+  overflow: visible;
+  box-shadow: 0 0 0 3px var(--p2-3), 0 0 0 7px var(--p2-0);
+}
+.p2-stop.here b {
+  z-index: 3;
+}
+.p2-stop b {
+  position: absolute;
+  z-index: 2;
+  bottom: -14px;
+  left: 50%;
+  min-width: 34px;
+  padding: 4px 5px 2px;
+  transform: translateX(-50%);
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  font-size: calc(20 * var(--p2-px));
+  line-height: 0.9;
+}
+.p2-stop.done b,
+.p2-stop.here b {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-stop .p2-hp {
+  position: absolute;
+  z-index: 2;
+  right: 3px;
+  bottom: 14px;
+  left: 3px;
+  width: auto;
+}
+.p2-stop-flag {
+  position: absolute;
+  z-index: 3;
+  top: -18px;
+  right: -4px;
+  color: var(--p2-0);
+}
+.p2-stop-me {
+  position: absolute;
+  z-index: 4;
+  top: -45px;
+  left: 50%;
+  width: 0;
+  height: 32px;
+  animation: p2-hop 1s steps(2) infinite;
+}
+@keyframes p2-hop {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+.p2-step-back,
+.p2-step-front {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  max-width: none;
+  transform: translateX(-50%);
+}
+.p2-step-back {
+  margin-bottom: calc(var(--u, 2px) * -1);
+  color: var(--p2-3);
+}
+.p2-step-front {
+  color: var(--p2-0);
+}
+
+.p2-trail-here {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 2px 0 11px;
+  box-shadow: none;
+}
+.p2-trail-here > button:first-child {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-trail-here small {
+  flex: none;
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-trail-here b {
+  overflow: hidden;
+  font-size: calc(25 * var(--p2-px));
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-trail-here .p2-play {
+  width: 44px;
+  height: 38px;
+}
+/* It stays on top while you go along the path */
+.p2-trail-pinned {
+  position: sticky;
+  z-index: 9;
+  top: 0;
+  padding: 7px 9px 8px;
+  background: var(--p2-3);
+  border-bottom: 3px solid var(--p2-0);
+}
+
+/* ---------- the head of a series, a collection, a playlist */
+.p2-head {
+  padding-bottom: 10px;
+}
+.p2-head-top {
+  display: flex;
+  gap: 13px;
+  padding: 12px 12px 2px;
+}
+.p2-head-top > .p2-cover {
+  flex: none;
+  width: 108px;
+  border-width: 3px;
+}
+.p2-head-top > div {
+  min-width: 0;
+}
+.p2-head h1 {
+  margin-bottom: 6px;
+  font-size: calc(33 * var(--p2-big));
+  line-height: 0.86;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.p2-head p {
+  margin-top: 3px;
+}
+.p2-head-stars {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.p2-head-score {
+  display: grid;
+  gap: 7px;
+  margin: 12px 12px 0;
+  text-align: center;
+}
+.p2-head-score b {
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-four {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(auto-fit, minmax(50px, 1fr));
+  width: 108px;
+  align-self: start;
+}
+
+/* ---------- the page of a book */
+.p2-sheet {
+  display: flex;
+  gap: 12px;
+  padding: 12px 12px 4px;
+}
+.p2-sheet > div {
+  flex: 1;
+  min-width: 0;
+}
+.p2-sheet-cover {
+  position: relative;
+  flex: none;
+  align-self: start;
+  width: 162px;
+}
+.p2-sheet-cover .p2-cover {
+  border-width: 3px;
+}
+.p2-title h1 {
+  font-size: calc(31 * var(--p2-big));
+  line-height: 0.88;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.p2-title p {
+  margin-top: 6px;
+  color: var(--p2-1);
+}
+.p2-tags {
+  display: flex;
+  gap: 6px;
+}
+.p2-tags span {
+  padding: 3px 6px 2px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-life {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+}
+.p2-life b {
+  font-size: calc(27 * var(--p2-big));
+}
+.p2-warn {
+  display: flex;
+  gap: 12px;
+  margin: 8px 12px 0;
+}
+.p2-warn b {
+  font-size: calc(38 * var(--p2-big));
+}
+.p2-voices li {
+  display: flex;
+  gap: 10px;
+  padding: 9px 10px;
+  border-top: 3px dotted var(--p2-1);
+}
+.p2-voices .p2-cover {
+  flex: none;
+  align-self: start;
+  width: 46px;
+}
+.p2-voices li > div {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+.p2-voices small {
+  color: var(--p2-1);
+}
+/* Your stars, what you wrote, and the button */
+.p2-own {
+  margin: 4px 10px 8px;
+  padding: 10px 8px 5px;
+}
+.p2-own-stars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding: 0 4px;
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-own-review {
+  padding: 4px 4px 2px;
+}
+.p2-own .p2-words {
+  padding: 4px 2px 0;
+}
+.p2-report {
+  margin: 12px 12px 13px;
+}
+/* The history of a book, like the app draws it */
+.p2-past {
+  padding: 16px 12px 22px;
+}
+.p2-past h1 {
+  margin-bottom: 22px;
+  font-size: calc(22 * var(--p2-px));
+  line-height: 1.3;
+}
+.p2-past h2 {
+  margin: 28px 0 9px;
+  color: var(--p2-1);
+  font-size: calc(27 * var(--p2-big));
+  line-height: 1;
+}
+.p2-past-line {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+}
+.p2-past-line small {
+  color: var(--p2-1);
+  font-size: calc(19 * var(--p2-px));
+}
+.p2-past-line > small:first-child {
+  width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+.p2-past-line > .material-symbols {
+  padding: 0 8px;
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-past-line b {
+  padding: 0 4px;
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-past-line > .p2-past-sign {
+  padding: 0 4px;
+  font-size: calc(19 * var(--p2-px));
+}
+.p2-past-line .p2-link {
+  min-height: 44px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.p2-levels button {
+  display: grid;
+  grid-template-columns: 44px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px 0 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-levels i {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  background: var(--p2-2);
+  font-size: calc(24 * var(--p2-px));
+  font-style: normal;
+}
+.p2-levels b {
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-levels button:active {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-files li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 5px 12px;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-files span,
+.p2-files .p2-link {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.p2-files span small {
+  display: block;
+  color: var(--p2-1);
+}
+.p2-episode {
+  padding: 8px 10px 0;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-episode.on {
+  background: var(--p2-2);
+}
+.p2-episode-main {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-episode b {
+  font-size: calc(25 * var(--p2-px));
+  line-height: 0.95;
+}
+.p2-episode-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--p2-1);
+}
+.p2-btns-episode {
+  margin: 6px 0 10px;
+}
+/* How far a download is, in the place of the button that started it, and as wide as that */
+.p2-btn-far {
+  width: 48px;
+  padding: 0;
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-btn-far.p2-btn-small {
+  width: 42px;
+  font-size: calc(18 * var(--p2-px));
+}
+.p2-btn-far:disabled {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+/* What the server is getting right now */
+.p2-coming {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px 8px 12px;
+  border-bottom: 3px dotted var(--p2-1);
+  color: var(--p2-1);
+}
+.p2-coming p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- you */
+.p2-hiscore {
+  padding: 16px 12px 4px;
+  font-size: calc(46 * var(--p2-big));
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+.p2-scores {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0 12px;
+  border: 3px solid var(--p2-0);
+}
+.p2-scores div {
+  padding: 10px;
+  text-align: center;
+  outline: 1.5px solid var(--p2-0);
+}
+.p2-scores dd {
+  margin: 0;
+  font-size: calc(40 * var(--p2-big));
+  line-height: 0.9;
+}
+.p2-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+  padding: 0 12px;
+}
+.p2-week li {
+  display: grid;
+  grid-template-rows: 20px 118px auto;
+  justify-items: center;
+  gap: 4px;
+}
+.p2-week small {
+  font-size: calc(17 * var(--p2-px));
+  white-space: nowrap;
+}
+.p2-week span {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  width: 100%;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-week i {
+  height: 9px;
+  background: var(--p2-0);
+}
+.p2-top-ten li {
+  display: grid;
+  grid-template-columns: 48px 42px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+}
+.p2-top-ten li:first-child {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-top-ten em {
+  font-style: normal;
+}
+.p2-btns-periods {
+  gap: 5px;
+  margin: 12px 8px 2px;
+}
+.p2-btns-year {
+  margin-bottom: 12px;
+}
+.p2-id-card {
+  display: flex;
+  gap: 14px;
+  margin: 12px;
+}
+.p2-id-card dl {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.p2-id-card dt {
+  color: var(--p2-1);
+}
+.p2-id-card dd {
+  margin: 0 0 8px;
+  font-size: calc(23 * var(--p2-px));
+  overflow-wrap: anywhere;
+}
+.p2-photo {
+  width: 118px;
+}
+.p2-photo .p2-cover img {
+  object-fit: cover;
+}
+.p2-photo small {
+  color: var(--p2-1);
+}
+/* Places to go to, each with its symbol */
+.p2-goto {
+  margin: 14px 10px 0;
+  padding: 0;
+  list-style: none;
+  border-top: 3px solid var(--p2-0);
+}
+.p2-goto button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 0 4px;
+  color: inherit;
+  border-bottom: 3px dotted var(--p2-1);
+  font: 400 calc(25 * var(--p2-px))/1 var(--p2-text);
+  text-align: left;
+}
+.p2-goto button:active {
+  background: var(--p2-2);
+}
+.p2-goto span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Among options it is a line like the others */
+.p2-opt-list .p2-goto {
+  margin: 0;
+  border-top: 0;
+}
+.p2-opt-list .p2-goto button {
+  min-height: 58px;
+  padding: 0;
+  font-size: calc(23 * var(--p2-px));
+}
+/* What people have reported */
+.p2-broken {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-broken li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 8px 22px;
+}
+.p2-broken p {
+  flex: 1;
+  min-width: 0;
+}
+.p2-broken .p2-link {
+  position: relative;
+  min-height: 0;
+  padding-bottom: 5px;
+  font-size: calc(24 * var(--p2-px));
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+.p2-broken .p2-link::after {
+  content: '';
+  position: absolute;
+  inset: -9px -6px;
+}
+.p2-broken small {
+  display: block;
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+  overflow-wrap: anywhere;
+  line-height: 1;
+}
+.p2-search .p2-tools {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  padding-top: 4px;
+}
+.p2-copies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.p2-copies .p2-link {
+  min-height: 26px;
+}
+
+/* ---------- the big player */
+.p2-full {
+  position: fixed;
+  z-index: 65;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(env(safe-area-inset-top) + 4px) 12px env(safe-area-inset-bottom);
+  background: linear-gradient(100deg, var(--p2-case-light), var(--p2-case) 30%, var(--p2-case) 75%, var(--p2-case-dark));
+  color: var(--p2-0);
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+.p2-full-screen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 5px 11px 11px;
+  background: var(--p2-bezel);
+  border-radius: 14px;
+}
+.p2-lcd {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden auto;
+  background: var(--p2-3);
+}
+.p2-lcd > * {
+  flex-shrink: 0;
+}
+/* Over the picture, so that there is more sky. What stands in the middle stays there, also with two symbols on the right */
+.p2-full-bar {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 44px;
+  padding: 0 4px;
+  color: var(--p2-3);
+  font-size: calc(25 * var(--p2-px));
+  pointer-events: none;
+}
+.p2-full-bar > * {
+  display: flex;
+}
+.p2-full-bar > :last-child {
+  justify-content: flex-end;
+}
+.p2-full-bar > b {
+  padding: 7px 12px 5px;
+  background: var(--p2-0);
+  font-weight: 400;
+  text-transform: uppercase;
+}
+.p2-full-bar button {
+  background: var(--p2-0);
+  pointer-events: auto;
+}
+/* Over the picture, so that there is more sky */
+.p2-full > .p2-pad {
+  position: relative;
+  bottom: auto;
+  height: calc(var(--p2-low) / var(--p2-small));
+  margin: 0 calc(-12px / var(--p2-small));
+}
+.p2-full .p2-dpad {
+  top: 36px;
+}
+.p2-full .p2-ab {
+  top: 42px;
+}
+.p2-scene {
+  position: relative;
+  flex: 1 1 150px;
+  min-height: 132px;
+  max-height: 330px;
+  overflow: hidden;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-scene-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  filter: url(#pocket2-tones);
+}
+/* The little world lies in front of the picture, its ground at the bottom */
+.p2-world {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.p2-world-picture {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  image-rendering: pixelated;
+}
+.p2-world-hold {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 72px;
+  height: 84px;
+  touch-action: none;
+}
+.p2-sign {
+  position: absolute;
+  z-index: 3;
+  top: 52px;
+  left: 50%;
+  padding: 6px 12px 4px;
+  transform: translateX(-50%);
+  background: var(--p2-0);
+  color: var(--p2-3);
+  border: 3px solid var(--p2-3);
+  font-size: calc(30 * var(--p2-big));
+  line-height: 1;
+  white-space: nowrap;
+  animation: p2-sign 2.6s steps(1) both;
+}
+@keyframes p2-sign {
+  0%,
+  16%,
+  32% {
+    opacity: 1;
+  }
+  8%,
+  24% {
+    opacity: 0;
+  }
+}
+
+/* The bar with the handle */
+.p2-slide {
+  position: relative;
+  height: 24px;
+  margin: 15px 12px 0;
+}
+.p2-slide .p2-hp {
+  width: 100%;
+  height: 24px;
+  padding: 3px;
+}
+.p2-slide-grip {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  width: 48px;
+  height: 52px;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+.p2-slide-grip::before {
+  content: '';
+  position: absolute;
+  inset: 7px 14px;
+  background: linear-gradient(90deg, transparent 5px, var(--p2-0) 5px 7px, transparent 7px 10px, var(--p2-0) 10px 12px, transparent 12px) 0 50% / 100% 14px no-repeat, var(--p2-3);
+  border: 3px solid var(--p2-0);
+  box-shadow: 0 0 0 2px var(--p2-3);
+}
+.p2-slide-on .p2-slide-grip::before {
+  inset: 3px 12px;
+}
+.p2-slide-off .p2-slide-grip {
+  display: none;
+}
+.p2-slide-says {
+  position: absolute;
+  z-index: 4;
+  bottom: 39px;
+  padding: 5px 8px 3px;
+  transform: translateX(-50%);
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+  font-size: calc(27 * var(--p2-big));
+  line-height: 1;
+  pointer-events: none;
+}
+.p2-moon,
+.p2-loading {
+  position: absolute;
+  z-index: 3;
+  top: 54px;
+  right: 9px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 2px 5px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  font-size: calc(25 * var(--p2-px));
+}
+.p2-loading {
+  right: auto;
+  left: 9px;
+  padding: 6px 9px 5px;
+}
+.p2-times {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  min-height: 46px;
+  padding-top: 9px;
+  font-size: calc(25 * var(--p2-big));
+}
+.p2-times small {
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-times > :last-child {
+  text-align: right;
+}
+.p2-swap {
+  min-width: 113px;
+  padding: 0 9px;
+}
+/* Everything else there is to a book, to tap: five things, each as wide as the others */
+.p2-dock {
+  display: flex;
+  margin-top: 12px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-dock button {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 60px;
+  color: inherit;
+  font: 400 calc(24 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-dock button:active {
+  background: var(--p2-1);
+}
+.p2-dock button:disabled {
+  color: var(--p2-1);
+}
+.p2-dock small {
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-dock strong {
+  font-size: calc(30 * var(--p2-big));
+  font-weight: 400;
+}
+/* The pictures to choose from */
+.p2-views {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 9px;
+  margin: 0;
+  padding: 9px;
+  list-style: none;
+}
+.p2-views button {
+  position: relative;
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-view {
+  display: block;
+  width: 100%;
+  height: 46px;
+  background: var(--p2-2);
+  border: 3px solid var(--p2-0);
+  image-rendering: pixelated;
+  object-fit: cover;
+  object-position: 50% 100%;
+}
+/* The big player has the higher display */
+html.p2-big .p2-view {
+  height: 58px;
+}
+.p2-view-cover {
+  filter: url(#pocket2-tones);
+}
+.p2-views b {
+  display: block;
+  padding: 5px 0 1px 3px;
+  font-size: calc(22 * var(--p2-px));
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+}
+.p2-views .on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+  outline: 4px solid var(--p2-0);
+}
+.p2-views .on b {
+  padding-left: 17px;
+}
+.p2-views .on b::before {
+  content: '';
+  display: inline-block;
+  margin: 0 6px 0 -13px;
+  border: solid transparent;
+  border-width: 6px 0 6px 9px;
+  border-left-color: currentColor;
+}
+.p2-now {
+  display: grid;
+  grid-template: 'cover words' auto 'slide slide' auto 'times times' auto / 150px minmax(0, 1fr);
+  gap: 0 12px;
+  padding: 12px 12px 0;
+}
+.p2-now-cover {
+  grid-area: cover;
+  align-self: start;
+  width: 100%;
+}
+.p2-now-cover .p2-cover {
+  border-width: 3px;
+}
+.p2-now-words {
+  grid-area: words;
+  min-width: 0;
+}
+.p2-now .p2-slide {
+  grid-area: slide;
+}
+.p2-now .p2-times {
+  grid-area: times;
+}
+.p2-now h1 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(33 * var(--p2-big));
+  line-height: 0.88;
+  overflow-wrap: anywhere;
+}
+.p2-now p {
+  margin-top: 7px;
+  color: var(--p2-1);
+  line-height: 1;
+}
+.p2-now p .p2-link {
+  display: flex;
+  align-items: center;
+  line-height: 1.25;
+}
+.p2-now p .p2-link span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* On a small phone everything on it gets a little lower, so that nothing has to be scrolled */
+@media (max-height: 660px) and (orientation: portrait) {
+  .p2-scene {
+    flex-basis: 96px;
+    min-height: 96px;
+  }
+  .p2-now {
+    grid-template-columns: 100px minmax(0, 1fr);
+    padding-top: 9px;
+  }
+  .p2-now h1 {
+    font-size: calc(28 * var(--p2-big));
+  }
+  .p2-dock {
+    margin-top: 7px;
+  }
+  .p2-dock button {
+    height: 50px;
+  }
+}
+
+/* ---------- who goes along, and their levels */
+.p2-friend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: calc(100% - 20px);
+  margin: 16px 10px 4px;
+  padding: 10px 14px;
+  color: inherit;
+  border: 3px solid var(--p2-0);
+  font: inherit;
+  font-size: calc(25 * var(--p2-px));
+  text-align: left;
+}
+.p2-friend span {
+  flex: 1;
+}
+.p2-friend small {
+  display: block;
+  margin-top: 4px;
+  color: var(--p2-1);
+}
+.p2-company {
+  padding: 10px 10px 14px;
+  font-size: calc(23 * var(--p2-px));
+  line-height: 1;
+}
+.p2-company-stage {
+  position: relative;
+  height: 150px;
+  overflow: hidden;
+  background: var(--p2-2);
+  border: 3px solid var(--p2-0);
+}
+.p2-company-says {
+  min-height: 84px;
+  padding: 10px 4px 4px;
+}
+.p2-company-says b {
+  margin-right: 10px;
+  font-size: calc(30 * var(--p2-big));
+}
+.p2-company small {
+  color: var(--p2-1);
+}
+.p2-company-levels,
+.p2-company-all {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-company-levels button,
+.p2-company-all button {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 46px;
+  color: var(--p2-1);
+  border: 3px dotted var(--p2-1);
+  font: inherit;
+  font-size: calc(27 * var(--p2-big));
+}
+.p2-company-levels .had,
+.p2-company-all button:not(:disabled) {
+  color: var(--p2-0);
+  border: 3px solid var(--p2-0);
+}
+.p2-company-levels .on,
+.p2-company-all .on {
+  background: var(--p2-0);
+  color: var(--p2-3) !important;
+}
+.p2-company-all {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 6px;
+}
+.p2-company-all button {
+  align-content: center;
+  gap: 4px;
+  min-height: 64px;
+}
+.p2-company-all span {
+  display: grid;
+  place-items: center;
+  height: 34px;
+}
+.p2-company-all button small {
+  color: inherit;
+  font-size: calc(18 * var(--p2-px));
+}
+.p2-company-points {
+  padding: 14px 4px 12px;
+}
+.p2-company-points .p2-hp {
+  width: 100%;
+  height: 20px;
+  margin-bottom: 9px;
+}
+.p2-company-points p {
+  margin-bottom: 6px;
+}
+
+/* ---------- a card or a mark in a grid the app lays out */
+.p2-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  color: var(--p2-0);
+  font: 400 calc(20 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-card-in {
+  display: block;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-card-cover {
+  position: relative;
+  display: block;
+}
+.p2-card b,
+.p2-card small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 3px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font: 400 calc(19 * var(--p2-px))/0.9 var(--p2-text);
+}
+
+/* ---------- pop-ups the app still draws itself */
+.p2-app {
+  height: 100%;
+  color: var(--p2-0);
+  font-family: var(--p2-text);
+  /* These letters are small for their size, so the app's own sizes are made to fit */
+  font-size-adjust: 0.55;
+}
+.p2-over-app .p2-app {
+  height: auto;
+}
+/* Some of them put their content into the corners of the screen. Here that is the window */
+.p2-over-app .p2-win,
+.p2-over-app .p2-win-body {
+  position: relative;
+}
+.p2-over-app .p2-win:has(.p2-win-body > .absolute.h-full) {
+  height: 100%;
+}
+.p2-over-app .p2-win-body:has(> .absolute.h-full) {
+  flex: 1;
+}
+.p2-over-app .p2-win-body > .absolute.h-full > .relative {
+  min-width: 0 !important;
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1;
+}
+.p2-over-app .p2-win-body > *,
+.p2-over-app .p2-win-body > * > .rounded-lg {
+  max-width: none !important;
+  width: 100% !important;
+  max-height: none !important;
+  background: none;
+}
+.p2-win-full {
+  height: 100% !important;
+}
+.p2-win-full .p2-win-body {
+  flex: 1;
+}
+.p2-app * {
+  border-radius: 0 !important;
+  box-shadow: none;
+}
+.p2-app .bg-white {
+  background: var(--p2-2) !important;
+}
+.p2-app [class*='text-blue'],
+.p2-app .text-white,
+.p2-app .text-success,
+.p2-app .text-error,
+.p2-app .text-warning,
+.p2-app .text-info,
+.p2-app .text-yellow-400,
+.p2-app .text-gray-200,
+.p2-app .text-gray-300,
+.p2-app .text-gray-400 {
+  color: var(--p2-0) !important;
+}
+.p2-app .btn,
+.p2-app button.bg-primary,
+.p2-app .bg-success,
+.p2-app .bg-error,
+.p2-app .bg-warning,
+.p2-app .bg-info,
+.p2-app .bg-accent {
+  background: var(--p2-0) !important;
+  color: var(--p2-3) !important;
+}
+.p2-app .bg-success *,
+.p2-app .bg-error *,
+.p2-app .btn * {
+  color: var(--p2-3) !important;
+}
+.p2-app input:not([type='checkbox'], [type='range']),
+.p2-app textarea,
+.p2-app select {
+  background: var(--p2-3) !important;
+  color: var(--p2-0) !important;
+  border: 3px solid var(--p2-0) !important;
+}
+.p2-app img,
+.p2-app canvas {
+  filter: url(#pocket2-cover);
+}
+
+/* ---------- options: what they are about on the left, the options on the right, what they mean below */
+.p2-opt {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / 54px minmax(0, 1fr);
+  height: 100%;
+}
+.p2-opt-rail {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: var(--p2-2);
+  border-right: 3px solid var(--p2-0);
+}
+.p2-opt-rail button {
+  display: grid;
+  flex: 1 0 46px;
+  place-items: center;
+  max-height: 64px;
+  color: var(--p2-0);
+}
+.p2-opt-rail .on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-opt-list {
+  overflow-y: auto;
+  padding: 0 10px 16px 12px;
+}
+.p2-opt-list h2 {
+  padding: 12px 0 6px;
+  font-size: calc(34 * var(--p2-big));
+  line-height: 0.9;
+  text-transform: uppercase;
+}
+.p2-opt-says {
+  grid-column: 1 / -1;
+  min-height: 76px;
+  max-height: 124px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-top: 3px solid var(--p2-0);
+  box-shadow: inset 0 2px 0 var(--p2-3), inset 0 4px 0 var(--p2-1);
+  line-height: 1.05;
+}
+.p2-opt-says .p2-link {
+  margin-left: 8px;
+}
+/* Two names on top, and the bar below only as high as what it says: Customizations */
+.p2-opt-topped {
+  grid-template: auto minmax(0, 1fr) auto / 54px minmax(0, 1fr);
+}
+.p2-opt-alone .p2-opt-list {
+  grid-column: 1 / -1;
+}
+.p2-opt-slim .p2-opt-rail button {
+  flex: 1 0 36px;
+  max-height: 52px;
+}
+.p2-opt-slim .p2-opt-says {
+  min-height: 0;
+  padding: 7px 12px 5px;
+}
+.p2-names {
+  display: flex;
+  grid-column: 1 / -1;
+  padding: 0 10px;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-names button {
+  flex: 1 1 0;
+  padding: 6px 0;
+  color: inherit;
+  font: 400 calc(21 * var(--p2-px))/1 var(--p2-text);
+}
+.p2-names b {
+  display: grid;
+  place-items: center;
+  height: 31px;
+  padding-top: 2px;
+  border: 2px solid var(--p2-0);
+  font-weight: 400;
+}
+.p2-names button + button b {
+  border-left: 0;
+}
+.p2-names .on b {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-sub {
+  padding: 16px 0 4px;
+  color: var(--p2-1);
+}
+.p2-sets,
+.p2-order,
+.p2-slots,
+.p2-labels,
+.p2-carts,
+.p2-crates,
+.p2-tracks,
+.p2-codes,
+.p2-bags,
+.p2-ghosts,
+.p2-parcel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-order li {
+  min-height: 46px;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-order span {
+  flex: 1;
+}
+.p2-set {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 58px;
+  padding: 7px 0;
+  border-bottom: 3px dotted var(--p2-1);
+  font-size: calc(23 * var(--p2-px));
+  line-height: 1;
+}
+.p2-set.idle {
+  color: var(--p2-1);
+}
+.p2-set.on .p2-set-name b {
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
+}
+.p2-set-flip {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-set-flip > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The name counts with as much as it is long, but never with more than 150: when a box has no room next to that, it goes below and
+   takes the whole width. The first of the two only says how long it is, nobody sees it */
+.p2-set-name {
+  display: grid;
+  flex: 9999 1 auto;
+  min-width: 0;
+}
+.p2-set-name i {
+  max-width: 150px;
+  height: 0;
+  overflow: hidden;
+  font-style: normal;
+  white-space: nowrap;
+  visibility: hidden;
+}
+.p2-set-name b {
+  width: 0;
+  min-width: 100%;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.p2-set-tall .p2-set-name {
+  flex-basis: 100%;
+}
+.p2-set-field {
+  flex: none;
+  width: 104px;
+  height: 42px;
+  min-height: 0;
+  padding: 0 9px;
+  text-align: right;
+}
+.p2-set .p2-btns {
+  flex: 1;
+  margin: 0;
+}
+/* A box that leads somewhere */
+.p2-goes {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 42px;
+  padding: 0 5px 0 10px;
+  color: inherit;
+  border: 3px solid currentColor;
+  font: 400 calc(23 * var(--p2-px))/1 var(--p2-text);
+  text-align: left;
+  white-space: nowrap;
+}
+.p2-goes:active {
+  background: var(--p2-2);
+}
+.p2-goes-wide {
+  flex-basis: 100%;
+}
+/* The colors of the case, in their real colors, because that is what you pick them by */
+.p2-cases > div {
+  display: grid;
+  flex: 1 0 100%;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 5px;
+  padding: 2px 0 4px;
+}
+.p2-cases button,
+.p2-cases label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 40px;
+  color: inherit;
+  border: 3px solid var(--p2-0);
+}
+.p2-cases div i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 2px solid var(--p2-3);
+}
+.p2-cases div .on {
+  outline: 3px solid var(--p2-0);
+  outline-offset: 1px;
+}
+.p2-cases input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.p2-own-logo {
+  display: grid;
+  gap: 9px;
+  justify-items: start;
+  padding: 12px 0;
+}
+.p2-newcomers p {
+  min-height: 34px;
+  padding-top: 9px;
+  color: var(--p2-1);
+}
+.p2-tip {
+  border: solid transparent;
+  border-width: 9px 0 9px 13px;
+  border-left-color: currentColor;
+}
+.p2-tip-left {
+  transform: scaleX(-1);
+}
+.p2-stickers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.p2-stickers button {
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding: 7px 2px 5px;
+  color: inherit;
+  border: 3px solid transparent;
+  font: inherit;
+}
+.p2-stickers .on {
+  border-color: var(--p2-0);
+}
+/* The only thing on the display in its real colors. They are what you pick it by */
+.p2-stickers img {
+  width: 46px;
+  height: 46px;
+}
+.p2-stickers small {
+  font-size: calc(19 * var(--p2-px));
+}
+
+/* ---------- windows that ask for a value */
+.p2-ask-for {
+  padding: 10px;
+}
+.p2-dial b small {
+  font-size: calc(24 * var(--p2-px));
+}
+
+/* ---------- signing in: a console that has just been switched on */
+.p2-power-on {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-bottom: 9px;
+}
+.p2-power-on .p2-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.p2-power-on .p2-scroll > * {
+  flex: none;
+}
+.p2-title-screen {
+  position: relative;
+  height: 188px;
+  overflow: hidden;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-title-screen h1 {
+  position: absolute;
+  top: 16px;
+  right: 0;
+  left: 0;
+  color: var(--p2-0);
+  font-size: calc(58 * var(--p2-big));
+  line-height: 0.78;
+  letter-spacing: 0.03em;
+  text-align: center;
+  text-shadow: 3px 0 var(--p2-3), -3px 0 var(--p2-3), 0 3px var(--p2-3), 0 -3px var(--p2-3), 3px 3px var(--p2-3), -3px -3px var(--p2-3), 3px -3px var(--p2-3), -3px 3px var(--p2-3), 6px 6px var(--p2-2);
+  pointer-events: none;
+  animation: p2-comes-down 1.5s steps(16) both;
+}
+@keyframes p2-comes-down {
+  from {
+    transform: translateY(-140px);
+  }
+  80%,
+  to {
+    transform: none;
+  }
+}
+@media (max-width: 351px) {
+  .p2-title-screen h1 {
+    font-size: calc(48 * var(--p2-big));
+  }
+}
+.p2-title-screen .p2-ib {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+}
+.p2-files-in {
+  display: flex;
+  flex: 1 0 auto !important;
+  flex-direction: column;
+  padding: 0 16px 10px;
+}
+/* The phone's keyboard covers the lower half. The picture makes room then, and there is enough below a field to move it up */
+.p2-title-screen,
+.p2-files-in .p2-cable {
+  flex: none;
+}
+.p2-typing .p2-title-screen,
+.p2-typing .p2-cable {
+  visibility: hidden;
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+}
+.p2-typing .p2-important,
+.p2-typing .p2-hub {
+  display: none;
+}
+.p2-typing .p2-files-in {
+  padding-top: 42px;
+  padding-bottom: 46vh;
+}
+.p2-says-what {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 8px 0 5px;
+  font-size: calc(24 * var(--p2-px));
+  font-weight: 400;
+  line-height: 1;
+}
+.p2-says-what .p2-ib {
+  width: 36px;
+  height: 36px;
+  margin: -6px 0 -6px -10px;
+}
+.p2-says-less {
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-files-in .p2-field + .p2-field {
+  margin-top: 8px;
+}
+.p2-hint {
+  padding: 6px 0 0;
+  color: var(--p2-1);
+  font-size: calc(19 * var(--p2-px));
+  line-height: 1.05;
+}
+.p2-dark {
+  color: var(--p2-0);
+}
+.p2-files-in .p2-btns {
+  margin: 9px 0 0;
+}
+.p2-where {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 12px;
+  padding-bottom: 11px;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-where .p2-ib {
+  margin-left: -10px;
+}
+.p2-where p {
+  flex: 1;
+  min-width: 0;
+}
+.p2-where small {
+  display: block;
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+  line-height: 1;
+}
+.p2-where b {
+  display: block;
+  margin-top: 5px;
+  font-size: calc(27 * var(--p2-big));
+  font-weight: 400;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+.p2-lan {
+  padding: 0;
+}
+.p2-unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.p2-important {
+  margin-top: auto;
+  padding-top: 14px;
+  font-size: calc(21 * var(--p2-px));
+  line-height: 1.12;
+  text-align: center;
+}
+.p2-hub {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 14px 6px;
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-slots li {
+  display: flex;
+  align-items: center;
+  margin-bottom: 9px;
+  border: 3px solid var(--p2-0);
+}
+.p2-slots {
+  margin-top: 12px;
+}
+.p2-slots .p2-ib {
+  width: 38px;
+}
+.p2-slots .on {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-slot {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 62px;
+  padding: 0 10px 0 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-slot > i {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: stretch;
+  width: 48px;
+  background: var(--p2-2);
+  color: var(--p2-0);
+  font-size: calc(34 * var(--p2-big));
+  font-style: normal;
+}
+.p2-slot > span {
+  flex: 1;
+  min-width: 0;
+}
+.p2-slot b,
+.p2-slot small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-slot b {
+  font-size: calc(25 * var(--p2-px));
+}
+.p2-slot small {
+  margin-top: 3px;
+}
+.p2-asks {
+  display: block;
+  padding: 12px 2px 0;
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-asks small {
+  display: block;
+  color: var(--p2-1);
+  overflow-wrap: anywhere;
+}
+.p2-asks .p2-field {
+  margin-top: 6px;
+}
+
+.p2-files-in .p2-warn {
+  margin: 12px 0 4px;
+}
+
+/* A cable, and what goes through it */
+.p2-cable {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 10px 0;
+}
+.p2-cable-line {
+  position: relative;
+  flex: 0 1 150px;
+  height: 24px;
+  overflow: hidden;
+  background: linear-gradient(var(--p2-0), var(--p2-0)) 0 50% / 100% 6px no-repeat;
+}
+.p2-cable-off .p2-cable-line,
+.p2-cable-failed .p2-cable-line {
+  overflow: visible;
+  background: linear-gradient(90deg, var(--p2-0) 34%, transparent 34% 66%, var(--p2-0) 66%) 0 50% / 100% 6px no-repeat;
+}
+.p2-cable-line b {
+  position: absolute;
+  top: -13px;
+  right: 0;
+  left: 0;
+  font-size: calc(50 * var(--p2-big));
+  line-height: 1;
+  text-align: center;
+  animation: p2-blink 0.8s steps(1) infinite;
+}
+.p2-cable > small {
+  position: absolute;
+  top: 60px;
+  right: 0;
+  left: 0;
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+  text-align: center;
+}
+.p2-cable-line i {
+  position: absolute;
+  top: 4px;
+  left: -16px;
+  animation: p2-ride 2.1s steps(28) infinite;
+}
+.p2-cable-in .p2-cable-line i {
+  animation-direction: reverse;
+}
+@keyframes p2-ride {
+  to {
+    left: 100%;
+  }
+}
+
+/* ---------- an episode: a call over the radio */
+
+.p2-speech {
+  font-size: calc(23 * var(--p2-px));
+  line-height: 1.14;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* The page of an episode */
+.p2-sheet-ep {
+  display: flex;
+  gap: 13px;
+  padding: 12px 12px 0;
+}
+.p2-sheet-ep > button {
+  flex: none;
+  align-self: start;
+  width: 142px;
+  color: inherit;
+  font: inherit;
+}
+.p2-sheet-ep .p2-cover {
+  border-width: 3px;
+}
+.p2-sheet-ep > div {
+  display: grid;
+  flex: 1;
+  gap: 9px;
+  align-content: start;
+  min-width: 0;
+}
+.p2-sheet-ep h1 {
+  font-size: calc(30 * var(--p2-big));
+  line-height: 0.9;
+  overflow-wrap: anywhere;
+}
+.p2-sheet-ep .p2-link {
+  overflow-wrap: anywhere;
+}
+.p2-how-far {
+  display: grid;
+  gap: 5px;
+  padding: 12px 12px 2px;
+}
+/* Somebody tells you what it is about */
+.p2-tells {
+  display: flex;
+  align-items: flex-end;
+  gap: 15px;
+  padding: 15px 10px 0 14px;
+}
+.p2-tells .p2-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.p2-tells .p2-box::before {
+  content: '';
+  position: absolute;
+  bottom: 17px;
+  left: -15px;
+  width: 15px;
+  height: 18px;
+  background: linear-gradient(var(--p2-0), var(--p2-0)) 0 6px / 6px 6px no-repeat, linear-gradient(var(--p2-0), var(--p2-0)) 6px 3px / 6px 12px no-repeat, linear-gradient(var(--p2-0), var(--p2-0)) 12px 0 / 3px 18px no-repeat;
+}
+.p2-speech .p2-link {
+  min-height: 0;
+}
+.p2-moment {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 5px 7px 3px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font: inherit;
+  line-height: 1;
+}
+
+/* ---------- looking for podcasts */
+.p2-radar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 22px;
+  height: 380px;
+  overflow: hidden;
+  font-size: calc(26 * var(--p2-px));
+  text-align: center;
+  background: radial-gradient(circle at 50% 44%, transparent 0 56px, var(--p2-2) 57px 60px, transparent 61px 106px, var(--p2-2) 107px 110px, transparent 111px 156px, var(--p2-2) 157px 160px, transparent 161px);
+}
+.p2-radar > i {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  width: 320px;
+  height: 320px;
+  margin: -160px;
+  border-radius: 50%;
+}
+/* A beam, and behind it a tail that is only half there */
+.p2-radar.busy > i {
+  animation: p2-sweep 2.4s steps(30) infinite;
+}
+.p2-radar > i::before,
+.p2-radar > i::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+.p2-radar.busy > i::before,
+.p2-radar.busy > i::after {
+  content: '';
+}
+.p2-radar > i::before {
+  background: conic-gradient(transparent 278deg, var(--p2-2) 0);
+  -webkit-mask: conic-gradient(#000 25%, transparent 0 50%, #000 0 75%, transparent 0) 0 0 / 6px 6px;
+  mask: conic-gradient(#000 25%, transparent 0 50%, #000 0 75%, transparent 0) 0 0 / 6px 6px;
+}
+.p2-radar > i::after {
+  background: conic-gradient(transparent 338deg, var(--p2-2) 0);
+}
+@keyframes p2-sweep {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.p2-radar > :not(i) {
+  position: relative;
+}
+.p2-radar p {
+  padding: 5px 12px 3px;
+  background: var(--p2-3);
+}
+.p2-station {
+  padding: 0 10px 20px;
+}
+.p2-station .p2-sheet {
+  padding: 12px 0 0;
+}
+.p2-station .p2-sheet-cover {
+  width: 118px;
+}
+.p2-station .p2-asks:first-child {
+  padding-top: 0;
+}
+textarea.p2-field {
+  display: block;
+  resize: none;
+}
+.p2-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+}
+.p2-labels li {
+  display: flex;
+  align-items: center;
+  padding-left: 10px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-labels button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 40px;
+  color: inherit;
+}
+.p2-labels li:last-child {
+  padding: 0;
+}
+.p2-labels .p2-field {
+  width: 140px;
+}
+.p2-small-print {
+  font-size: calc(19 * var(--p2-px));
+  overflow-wrap: anywhere;
+}
+
+/* ---------- what is on this phone: cartridges in a case */
+.p2-page-dark {
+  min-height: 100%;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-page-dark .p2-note {
+  color: var(--p2-2);
+}
+
+.p2-case {
+  padding: 8px 10px 14px;
+}
+.p2-memory {
+  display: flex;
+  height: 24px;
+  margin-bottom: 14px;
+  padding: 3px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-2);
+}
+.p2-memory i {
+  flex: 1 1 0;
+}
+.p2-memory i + i {
+  margin-left: 2px;
+}
+.p2-mem-0 {
+  background: var(--p2-0);
+}
+.p2-mem-1 {
+  background: repeating-linear-gradient(135deg, var(--p2-0) 0 3px, var(--p2-3) 3px 6px);
+}
+.p2-mem-2 {
+  background: var(--p2-1);
+}
+.p2-mem-3 {
+  background: conic-gradient(var(--p2-0) 25%, var(--p2-3) 0 50%, var(--p2-0) 0 75%, var(--p2-3) 0) 0 0 / 6px 6px;
+}
+.p2-mem-4 {
+  background: var(--p2-2);
+}
+.p2-carts li {
+  margin-bottom: 5px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+}
+/* Its upper edge: ridges on both sides to pull it out by, and the label between them */
+.p2-cart {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+  width: 100%;
+  height: 68px;
+  padding: 7px 24px 0 7px;
+  background: repeating-linear-gradient(90deg, transparent 0 4px, var(--p2-1) 4px 7px) 100% 100% / 20px 46px no-repeat, var(--p2-2);
+  color: var(--p2-0);
+  clip-path: polygon(0 10px, 4px 10px, 4px 5px, 9px 5px, 9px 0, calc(100% - 9px) 0, calc(100% - 9px) 5px, calc(100% - 4px) 5px, calc(100% - 4px) 10px, 100% 10px, 100% 100%, 0 100%);
+  font: inherit;
+  text-align: left;
+}
+.p2-cart:active {
+  transform: translateY(-5px);
+}
+.p2-cart > i {
+  flex: none;
+  width: 13px;
+  margin-top: 6px;
+  outline: 2px solid var(--p2-0);
+}
+.p2-cart-label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 8px 5px 5px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  border-bottom: 0;
+}
+.p2-cart-label > span:not(.p2-cover) {
+  flex: 1;
+  min-width: 0;
+}
+.p2-cart-label .p2-cover {
+  flex: none;
+  width: 46px;
+}
+.p2-cart-label b,
+.p2-cart-label small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-cart-label b {
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-cart-label small {
+  margin-top: 3px;
+  color: var(--p2-1);
+}
+.p2-cart-label em {
+  padding: 4px 5px 2px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(19 * var(--p2-px));
+  font-style: normal;
+}
+.p2-cart-label > .p2-icon {
+  margin-right: -5px;
+}
+
+/* One of them, pulled out. PLAY pushes it into the slot */
+.p2-pulled {
+  position: relative;
+  height: 200px;
+  overflow: hidden;
+  background: var(--p2-checks), var(--p2-2);
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-big-cart {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  justify-items: center;
+  width: 178px;
+  height: 190px;
+  margin-left: -89px;
+  padding: 8px 0 0;
+  background: repeating-linear-gradient(transparent 0 4px, var(--p2-1) 4px 7px) 0 16px / 14px 60px no-repeat, repeating-linear-gradient(transparent 0 4px, var(--p2-1) 4px 7px) 100% 16px / 14px 60px no-repeat, var(--p2-3);
+  color: var(--p2-1);
+  border: 4px solid var(--p2-0);
+  border-bottom: 0;
+}
+.p2-big-cart p {
+  margin-bottom: 6px;
+  padding: 3px 14px 1px;
+  border: 3px solid var(--p2-2);
+  border-radius: 11px;
+  font-size: calc(18 * var(--p2-px));
+  line-height: 1;
+  letter-spacing: 0.08em;
+}
+.p2-big-cart .p2-cover {
+  width: 128px;
+  border-width: 4px;
+}
+.p2-big-cart > i {
+  align-self: center;
+  border: 9px solid transparent;
+  border-top-color: var(--p2-1);
+  border-bottom: 0;
+}
+.p2-slot-in {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 22px;
+  background: linear-gradient(var(--p2-0) 0 8px, var(--p2-1) 8px 11px, var(--p2-0) 11px);
+}
+.p2-pulled-in .p2-big-cart {
+  animation: p2-insert 1.6s steps(12) both;
+}
+@keyframes p2-insert {
+  35%,
+  75% {
+    transform: translateY(150px);
+  }
+}
+/* What stands on top of such a page: a name, and what can be done with it */
+.p2-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 12px 2px;
+  font-size: calc(25 * var(--p2-px));
+  line-height: 1.08;
+}
+.p2-total small {
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-page-dark .p2-total small {
+  color: var(--p2-2);
+}
+.p2-saving .p2-total {
+  text-align: left;
+}
+.p2-headline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px 0 12px;
+}
+.p2-headline h1 {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(30 * var(--p2-big));
+  line-height: 0.95;
+  overflow-wrap: anywhere;
+}
+.p2-headline-small {
+  min-height: 54px;
+}
+.p2-headline-small h1 {
+  font-size: calc(26 * var(--p2-px));
+}
+.p2-sub-line {
+  padding: 3px 12px 0;
+  color: var(--p2-1);
+  font-size: calc(21 * var(--p2-px));
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.p2-page-dark .p2-sub-line {
+  color: var(--p2-2);
+}
+.p2-sub-last {
+  padding: 12px 12px 0;
+}
+.p2-inside {
+  padding: 14px 12px 0;
+  font-size: calc(24 * var(--p2-px));
+  line-height: 1;
+}
+.p2-files-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 12px 6px;
+  border-bottom: 3px solid var(--p2-0);
+  font-size: calc(25 * var(--p2-px));
+  line-height: 1;
+}
+.p2-files-head small {
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-tracks {
+  position: relative;
+}
+.p2-track {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 55px;
+  padding: 0 2px 0 9px;
+  background: var(--p2-3);
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-track > i {
+  flex: none;
+  width: 20px;
+  font-size: calc(26 * var(--p2-px));
+  font-style: normal;
+  text-align: center;
+}
+.p2-track > span:not(.p2-track-grip, .p2-thumb, .p2-ib) {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  font-size: calc(22 * var(--p2-px));
+  line-height: 1;
+}
+.p2-track b {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.p2-track small {
+  display: block;
+  margin-top: 3px;
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-track-grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: stretch;
+  width: 40px;
+  margin: 0 -8px;
+  color: var(--p2-1);
+  touch-action: none;
+  user-select: none;
+}
+.p2-gap {
+  position: absolute;
+  right: 8px;
+  left: 8px;
+  border: 3px dashed var(--p2-1);
+  pointer-events: none;
+}
+.p2-in-hand {
+  z-index: 3;
+  left: 7px;
+  width: calc(100% - 9px);
+  background: var(--p2-0);
+  color: var(--p2-3);
+  border-color: transparent;
+  box-shadow: -5px 6px 0 var(--p2-2);
+}
+.p2-in-hand .p2-track-grip,
+.p2-in-hand small {
+  color: var(--p2-2);
+}
+.p2-tracks-held {
+  user-select: none;
+}
+.p2-tracks-held .p2-track {
+  position: relative;
+}
+.p2-tracks-held .p2-track:not(.p2-in-hand) {
+  transition: transform 0.12s steps(4);
+}
+@keyframes p2-blink-soft {
+  50% {
+    opacity: 0.6;
+  }
+}
+/* What still has to be done stays in sight */
+.p2-stay {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  display: flex;
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: var(--p2-3);
+  border-top: 3px solid var(--p2-0);
+}
+.p2-thumb {
+  flex: none;
+  width: 42px;
+}
+/* The folders on the phone */
+.p2-folders {
+  padding: 15px 8px;
+}
+.p2-folders h1 {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: calc(21 * var(--p2-px));
+}
+.p2-folders > ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.p2-folders > ul button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 54px;
+  padding: 0 14px 0 8px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-folders > ul button:active {
+  background: var(--p2-2);
+}
+.p2-folders > ul b {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(27 * var(--p2-big));
+  font-weight: 400;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+.p2-folders > ul small {
+  color: var(--p2-1);
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-folders > ul .p2-tip {
+  margin-left: 12px;
+  color: var(--p2-1);
+  border-width: 4px 0 4px 5px;
+}
+.p2-folders-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 16px 0 0;
+  border-top: 3px dotted var(--p2-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.p2-folders-new p {
+  flex: 1;
+  min-width: 0;
+}
+.p2-folders-new .p2-select-box {
+  min-height: 48px;
+}
+
+/* On its way */
+.p2-saving {
+  padding-bottom: 14px;
+  text-align: center;
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-saving > b {
+  display: block;
+  margin: 12px 0 6px;
+  font-size: calc(72 * var(--p2-big));
+  line-height: 0.8;
+}
+.p2-blink-slow {
+  animation: p2-blink-soft 2s steps(1) infinite;
+}
+.p2-parcel {
+  padding: 14px 12px 4px;
+}
+.p2-parcel h2 {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 7px;
+  font-size: calc(25 * var(--p2-px));
+}
+.p2-parcel .p2-hp {
+  height: 20px;
+  padding: 3px;
+}
+.p2-parcel > p {
+  padding: 7px 0;
+  color: var(--p2-1);
+}
+.p2-parcel li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.p2-parcel li.done {
+  color: var(--p2-1);
+}
+.p2-parcel li span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Where things go: crates, and the safe of the app itself */
+.p2-crates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px 10px;
+  padding: 14px 10px;
+}
+.p2-crates button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  font: inherit;
+}
+.p2-crates button:active {
+  transform: translateY(3px);
+}
+.p2-crates button > span {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+.p2-crates b,
+.p2-crates small {
+  display: block;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+.p2-crates b {
+  font-size: calc(23 * var(--p2-px));
+}
+.p2-crates small {
+  margin-top: 4px;
+  color: var(--p2-1);
+}
+.p2-crates .p2-sprite {
+  max-width: 100%;
+  height: auto;
+}
+
+.p2-warn .p2-link {
+  display: block;
+}
+
+/* ---------- the logs: light on dark */
+.p2-debug {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-debug-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-bottom: 3px solid var(--p2-1);
+  padding-left: 9px;
+}
+.p2-debug-tools .p2-word {
+  margin-left: 14px;
+}
+.p2-debug-lines .p2-frame {
+  background: none;
+  color: var(--p2-3);
+  border-color: var(--p2-3);
+}
+.p2-debug-lines {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+.p2-debug-lines p {
+  margin-bottom: 8px;
+  font-size: calc(20 * var(--p2-px));
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
+}
+.p2-debug-lines small {
+  display: block;
+  color: var(--p2-2);
+}
+.p2-debug-lines .bad {
+  padding: 3px 5px;
+  background: var(--p2-3);
+  color: var(--p2-0);
+}
+.p2-debug-lines .bad small {
+  color: var(--p2-1);
+}
+.p2-prompt i {
+  display: inline-block;
+  width: 10px;
+  height: 18px;
+  margin-left: 8px;
+  background: var(--p2-3);
+  vertical-align: -3px;
+  animation: p2-blink 1s steps(1) infinite;
+}
+
+/* ---------- reading: the display is the page. It covers everything but the buttons */
+.p2-read {
+  position: fixed;
+  z-index: 55;
+  top: calc(env(safe-area-inset-top) + 4px);
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + var(--p2-hand) + 10px);
+  left: 12px;
+  padding: 9px;
+  background: var(--p2-bezel);
+  border-radius: 14px;
+  color: var(--p2-0);
+  font: 400 calc(21 * var(--p2-px))/1.08 var(--p2-text);
+}
+.p2-read-glass {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--p2-3);
+}
+.p2-read-page {
+  flex: 1;
+  min-height: 0;
+  background: #fff;
+  filter: url(#pocket2-paper);
+}
+.p2-read-real {
+  filter: none;
+}
+.p2-read-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  background: var(--p2-0);
+  color: var(--p2-3);
+  font-size: calc(20 * var(--p2-px));
+}
+.p2-read-foot .p2-hp {
+  flex: 1;
+  height: 10px;
+}
+.p2-read-foot button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 34px;
+  color: inherit;
+}
+.p2-read-foot > span:first-child {
+  padding-left: 10px;
+}
+.p2-read .p2-bar {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+  left: 0;
+}
+.p2-read .p2-bar b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(24 * var(--p2-px));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.p2-read-loading {
+  top: 56px;
+}
+/* Its settings: a name, and next to it everything there is to choose from */
+.p2-tunes {
+  margin: 0;
+  padding: 5px 9px 6px;
+  list-style: none;
+}
+.p2-tune {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+  line-height: 0.95;
+  text-align: left;
+}
+.p2-tune > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.p2-tune-short > :first-child {
+  flex: none;
+  width: 106px;
+}
+.p2-tune .p2-sides {
+  flex: 1;
+  min-width: 0;
+}
+.p2-tune .p2-sides button {
+  min-height: 33px;
+  padding: 4px 4px 2px;
+  white-space: normal;
+}
+/* A line with a handle, for numbers */
+.p2-range {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.p2-range-track {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  margin: 15px 8px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+}
+.p2-range-track::before {
+  content: '';
+  position: absolute;
+  inset: -15px 0;
+}
+.p2-range-track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--p2-1);
+}
+.p2-range-track b {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+.p2-range-track b::before {
+  content: '';
+  position: absolute;
+  inset: 8px 13px;
+  background: var(--p2-3);
+  border: 3px solid var(--p2-0);
+  box-shadow: 0 0 0 2px var(--p2-3);
+}
+.p2-range small {
+  flex: none;
+  width: 44px;
+  font-size: calc(21 * var(--p2-px));
+  text-align: right;
+}
+
+/* ---------- the smaller windows */
+.p2-poster {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-poster img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: url(#pocket2-cover);
+}
+.p2-poster.real img {
+  filter: none;
+}
+.p2-win > .p2-sets {
+  flex: none;
+  padding: 0 10px;
+}
+.p2-win .p2-set:last-child {
+  border-bottom: 0;
+}
+.p2-win-body .p2-sets {
+  padding: 0 10px;
+}
+.p2-table-win {
+  padding: 6px 12px 12px;
+}
+.p2-win .p2-asks {
+  padding: 10px 10px 0;
+}
+.p2-win .p2-warn {
+  margin: 10px;
+}
+.p2-codes li {
+  display: flex;
+  align-items: center;
+  padding: 6px 2px 6px 10px;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-codes span {
+  flex: 1;
+  min-width: 0;
+}
+.p2-codes b,
+.p2-codes small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.p2-codes small {
+  margin-top: 4px;
+  letter-spacing: 0.1em;
+}
+.p2-note-none b {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--p2-0);
+  font-size: calc(25 * var(--p2-px));
+  font-weight: 400;
+}
+.p2-bags li {
+  display: flex;
+  align-items: center;
+  border-bottom: 3px dotted var(--p2-1);
+}
+.p2-bags li > button:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 74px;
+  padding: 0 0 0 8px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.p2-bags li span:last-child {
+  min-width: 0;
+}
+.p2-bags b,
+.p2-bags small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.p2-bags b {
+  font-size: calc(24 * var(--p2-px));
+}
+.p2-bags small {
+  margin-top: 3px;
+  color: var(--p2-1);
+}
+.p2-mast {
+  position: relative;
+  display: grid;
+  place-items: end center;
+  height: 112px;
+  overflow: hidden;
+  background: var(--p2-2);
+  border-bottom: 3px solid var(--p2-0);
+}
+.p2-mast > i {
+  display: none;
+}
+.p2-mast.live > i {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  display: block;
+  width: 60px;
+  height: 60px;
+  margin: -30px;
+  border: 4px solid var(--p2-0);
+  border-radius: 50%;
+  clip-path: polygon(0 20%, 30% 20%, 30% 80%, 0 80%, 0 20%, 70% 20%, 100% 20%, 100% 80%, 70% 80%, 70% 20%);
+  animation: p2-sends 2.1s steps(9) infinite;
+}
+.p2-mast.live > i:nth-child(2) {
+  animation-delay: -0.7s;
+}
+.p2-mast.live > i:nth-child(3) {
+  animation-delay: -1.4s;
+}
+@keyframes p2-sends {
+  from {
+    transform: scale(0.6);
+  }
+  to {
+    transform: scale(4.4);
+    opacity: 0.4;
+  }
+}
+.p2-address {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 20px);
+  margin: 0 10px;
+  padding: 10px;
+  color: inherit;
+  border: 3px solid var(--p2-0);
+  font: inherit;
+  text-align: left;
+}
+.p2-address span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.p2-pick-check {
+  grid-template-columns: 26px 1fr;
+  padding-left: 10px;
+}
+.p2-pick-check em {
+  grid-column: 2;
+}
+.p2-pick-check.on::before,
+.p2-pick-check:active::before {
+  display: none;
+}
+.p2-pick-check:disabled {
+  color: var(--p2-1);
+}
+.p2-ghosts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 4px 12px 12px;
+}
+.p2-ghosts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.p2-ghosts .p2-sprite {
+  animation: p2-hop 1.4s steps(2) infinite;
+}
+.p2-ghosts li:nth-child(2n) .p2-sprite {
+  animation-delay: -0.7s;
+}
+.p2-ghosts.away {
+  animation: p2-blink 0.6s steps(1) infinite;
+}
+
+/* ---------- the year: an ending with credits */
+.p2-credits {
+  padding: 40% 14px 40px;
+  color: var(--p2-3);
+  background: radial-gradient(circle, var(--p2-2) 1.5px, transparent 2px) 0 0 / 74px 97px, radial-gradient(circle, var(--p2-1) 1.5px, transparent 2px) 31px 40px / 53px 61px, var(--p2-0);
+  text-align: center;
+  font-size: calc(24 * var(--p2-px));
+  min-height: 100%;
+}
+.p2-credits h2 {
+  margin: 44px 0 8px;
+  font-size: calc(62 * var(--p2-big));
+  line-height: 0.8;
+}
+.p2-credits h3 {
+  margin: 40px 0 8px;
+  color: var(--p2-2);
+  text-transform: uppercase;
+}
+.p2-credits p {
+  margin-bottom: 5px;
+}
+.p2-credits b {
+  font-size: calc(28 * var(--p2-big));
+}
+.p2-credits > .p2-sprite {
+  margin: 14px auto 12px;
+}
+.p2-credits-covers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+  margin-top: 44px;
+}
+.p2-credits-covers .p2-cover {
+  border-color: var(--p2-2);
+}
+.p2-postcard {
+  margin: 14px 0 22px;
+}
+.p2-postcard img {
+  width: 100%;
+  border: 3px solid var(--p2-2);
+  filter: url(#pocket2-cover);
+}
+.p2-postcard h4 {
+  margin: 8px 0;
+  font-size: calc(24 * var(--p2-px));
+  font-weight: 400;
+  line-height: 1;
+  text-align: left;
+}
+.p2-postcard > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.p2-postcard .p2-select {
+  flex: 1;
+}
+.p2-credits .p2-select-box {
+  background: var(--p2-0);
+  color: var(--p2-3);
+}
+.p2-credits .p2-select-open .p2-select-box {
+  background: var(--p2-3);
+  color: var(--p2-0);
+  border-color: var(--p2-3);
+}
+
+/* ---------- a finger may be a little beside what it means: a few points above and below belong to the button as well */
+.p2-tab,
+.p2-sides button,
+.p2-trail-here > button:first-child {
+  position: relative;
+}
+.p2-tab::before,
+.p2-sides button::before,
+.p2-trail-here > button:first-child::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: 0;
+  bottom: -3px;
+  left: 0;
+}
+
+/* ---------- languages whose letters are higher than a line of the pixel font */
+.p2-set:lang(ar),
+.p2-set:lang(bn),
+.p2-set:lang(he),
+.p2-set-flip:lang(ar),
+.p2-set-flip:lang(bn),
+.p2-set-flip:lang(he),
+.p2-select-box:lang(ar),
+.p2-select-box:lang(bn),
+.p2-select-box:lang(he),
+.p2-select-list button:lang(ar),
+.p2-select-list button:lang(bn),
+.p2-select-list button:lang(he),
+.p2-pick:lang(ar),
+.p2-pick:lang(bn),
+.p2-pick:lang(he) {
+  line-height: 1.3;
+}
+
+/* A little less picture, so that a name fits next to it */
+@media (max-width: 383px) and (orientation: portrait) {
+  .p2-stage {
+    height: 188px;
+    background-position: 0 -14px, 0 -10px, 0 -10px, 0 0;
+    background-size: 100% 202px, 100% 202px, 100% 202px, 6px 6px;
+  }
+  .p2-stage-cover {
+    width: 148px;
+  }
+  .p2-stage-box {
+    width: calc(100% - 186px);
+    max-height: 172px;
+  }
+}
+
+/* ---------- phones narrower than 352 points, or those that make everything larger: pictures get smaller, so that words have room */
+@media (max-width: 351px) and (orientation: portrait) {
+  .p2-stage-cover {
+    top: 37px;
+    width: 126px;
+  }
+  .p2-stage-box {
+    width: calc(100% - 164px);
+  }
+  .p2-sheet-cover {
+    width: 126px;
+  }
+  .p2-sheet-ep > button {
+    width: 116px;
+  }
+  .p2-tools-title {
+    font-size: calc(24 * var(--p2-big));
+  }
+  .p2-tools-title small {
+    font-size: calc(18 * var(--p2-big));
+  }
+  .p2-tune {
+    flex-wrap: wrap;
+  }
+  .p2-tune:not(.p2-tune-short) > :first-child {
+    flex: 1 1 90px;
+  }
+  .p2-tune .p2-sides {
+    flex: 1 1 150px;
+  }
+}
+
+/* On its side, the display is on the left and the buttons are on the right */
+@media (orientation: landscape) and (max-height: 520px) {
+  html {
+    --p2-pad: 0px;
+    --p2-small: 0.88;
+  }
+  .layout-wrapper.bg-bg {
+    position: relative;
+    padding: 4px 328px 8px 12px;
+  }
+  .p2-hand {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 316px;
+    height: auto;
+    margin: 0;
+    border-radius: 26px 0 0 26px;
+  }
+  .p2-grip {
+    display: none;
+  }
+  .p2-strip {
+    top: 10px;
+  }
+  .p2-hand-low .p2-pad {
+    visibility: visible;
+  }
+  .p2-hand .p2-pad {
+    right: 0;
+    bottom: 40px;
+    left: 0;
+    height: 190px;
+  }
+  .p2-pills {
+    bottom: -16px;
+    margin-left: -52px;
+  }
+  .p2-over,
+  .p2-says,
+  .p2-news {
+    right: 339px;
+  }
+  .p2-full {
+    flex-direction: row;
+  }
+  .p2-full > .p2-pad {
+    flex: none;
+    align-self: center;
+    width: calc(316px / var(--p2-small));
+    height: 230px;
+    margin: 0 calc(-12px / var(--p2-small)) 0 0;
+  }
+  .p2-over,
+  html.p2-big .p2-over {
+    --p2-under: 19px;
+  }
+  .p2-over-low {
+    top: 24%;
+  }
+  .p2-now {
+    grid-template: 'cover words' auto 'cover slide' auto 'cover times' 1fr / 158px minmax(0, 1fr);
+    gap: 0 14px;
+    padding: 11px 12px 8px;
+  }
+  .p2-now h1,
+  .p2-now p .p2-link span {
+    -webkit-line-clamp: 1;
+  }
+  .p2-now p {
+    margin-top: 4px;
+  }
+  .p2-now .p2-slide {
+    margin: 13px 24px 0 0;
+  }
+  .p2-now .p2-times {
+    padding-top: 14px;
+  }
+  .p2-dock {
+    display: none;
+  }
+  .p2-full > .p2-pad .p2-dpad {
+    top: 58px;
+  }
+  .p2-full > .p2-pad .p2-ab {
+    top: 64px;
+  }
+  .p2-full > .p2-pad .p2-pills {
+    bottom: -39px;
+  }
+  .p2-full > .p2-pad .p2-speaker {
+    bottom: -22px;
+  }
+  .p2-rubbers {
+    position: absolute;
+    top: -32px;
+    right: 16px;
+    left: 20px;
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 14px;
+  }
+  .p2-rubbers button {
+    display: grid;
+    gap: 7px;
+    justify-items: center;
+    color: inherit;
+    font: 700 calc(11.5 * var(--p2-big))/1 var(--p2-print);
+  }
+  .p2-rubbers i {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 33px;
+    background: linear-gradient(#3a3a46, #24242c);
+    color: #fff;
+    border-radius: 9px;
+    box-shadow: 0 4px 0 #14141a, 0 7px 9px rgba(0, 0, 0, 0.4), inset 0 2px 1px #5b5b6b;
+    font-style: normal;
+  }
+  .p2-rubbers button:active i {
+    transform: translateY(3px);
+    box-shadow: 0 1px 0 #14141a, inset 0 2px 1px #5b5b6b;
+  }
+  .p2-rubbers b {
+    font-size: calc(15 * var(--p2-big));
+  }
+  .p2-rubbers small {
+    font-size: inherit;
+  }
+  .p2-read {
+    right: 328px;
+    bottom: 8px;
+  }
+  html.p2-signing .layout-wrapper.bg-bg {
+    padding-right: 12px;
+  }
+  html.p2-signing :is(.p2-over, .p2-says) {
+    right: 23px;
+  }
+}
+@media (orientation: landscape) and (max-height: 370px) {
+  .p2-scene {
+    flex-basis: 104px;
+    min-height: 104px;
+  }
+  .p2-now {
+    grid-template-columns: 146px minmax(0, 1fr);
+    padding-top: 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .p2-sign,
+.p2-stop-me,
+.p2-title-screen h1,
+.p2-ghosts .p2-sprite,
+.p2-pulled-in .p2-big-cart {
+    animation: none !important;
+  }
+}

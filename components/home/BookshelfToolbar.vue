@@ -15,12 +15,14 @@
         </template>
         <span v-if="seriesBookPage" class="material-symbols text-2xl px-2" @click="downloadSeries">download</span>
         <span v-if="(page == 'library' && isBookLibrary) || seriesBookPage" class="material-symbols text-2xl px-2" @click="showMoreMenuDialog = true">more_vert</span>
+        <ui-btn v-if="canTidyAuthors" small :padding-x="2" color="bg bg-opacity-50" @click="showTidyAuthors = true">{{ $strings.HeaderTidyAuthors }}</ui-btn>
       </div>
     </div>
 
     <modals-order-modal v-model="showSortModal" :order-by.sync="settings.mobileOrderBy" :descending.sync="settings.mobileOrderDesc" @change="updateOrder" />
     <modals-filter-modal v-model="showFilterModal" :filter-by.sync="settings.mobileFilterBy" @change="updateFilter" />
     <modals-dialog v-model="showMoreMenuDialog" :items="menuItems" @action="clickMenuAction" />
+    <modals-tidy-authors-modal v-if="canTidyAuthors" v-model="showTidyAuthors" />
   </div>
 </template>
 
@@ -32,7 +34,8 @@ export default {
       showFilterModal: false,
       settings: {},
       totalEntities: 0,
-      showMoreMenuDialog: false
+      showMoreMenuDialog: false,
+      showTidyAuthors: false
     }
   },
   computed: {
@@ -57,6 +60,10 @@ export default {
     page() {
       var routeName = this.$route.name || ''
       return routeName.split('-')[1]
+    },
+    // Authors without books can only be removed by an admin
+    canTidyAuthors() {
+      return this.page === 'authors' && this.$store.getters['user/getIsAdminOrUp']
     },
     seriesBookPage() {
       return this.$route.name == 'bookshelf-series-id'

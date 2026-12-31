@@ -1,0 +1,115 @@
+/* A part that brings its own pop-ups along needs an element around both. It takes up no room of its own */
+.theme-holder {
+  display: contents;
+}
+
+/* A card keeps its size, also in a row that is too short for all of them */
+.theme-tile {
+  flex: none;
+}
+
+/* A screen a theme draws has all the room between the top bar and the player, and it scrolls */
+.theme-screen {
+  height: 100%;
+  overflow-y: auto;
+}
+
+/* In NanoHive and in the official app, the top bar, the tabs and the player have known heights, and the room for the screen is
+   reckoned from those. In every other theme they can be anything. So there, one thing stands below the other: the top bar, the
+   tabs, the list tools, the screen, the player, and what a theme puts into `extras`. The screen gets the room that is left.
+   .theme-lists is the page around the tabs and the lists, see borrowed/home/BookshelfNavBar.vue. (`:has()` could find it as well,
+   but a phone that doesn't know that leaves out the whole rule, and with it everything below the screen) */
+html[data-interface][data-frame~='flow'] .layout-wrapper.bg-bg,
+html[data-interface][data-frame~='flow'] #content > .theme-lists {
+  display: flex;
+  flex-direction: column;
+}
+html[data-interface][data-frame~='flow'] .layout-wrapper.bg-bg > *,
+html[data-interface][data-frame~='flow'] #content > .theme-lists > * {
+  flex-shrink: 0;
+}
+html[data-interface][data-frame~='flow'] #content,
+html[data-interface][data-frame~='flow'] #content.playerOpen,
+html[data-interface][data-frame~='flow'] #content > .theme-lists > #bookshelf-wrapper {
+  flex: 1 1 0;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+/* The app's own small player lies over the bottom of the page, so the screen ends above it */
+html[data-interface][data-frame~='app-player'] #content.playerOpen {
+  margin-bottom: 120px;
+}
+
+/* A small player that floats over the page ("floatingPlayer" in theme.json) covers its end. So whatever scrolls has room there while
+   something plays, and the last row can come out from under it. In the order of the pages:
+   - those that scroll themselves. Settings (py-8) has its room already
+   - those with a list in them. A download (media-item-container) ends above the player by itself
+   - Home (min-h-full), the latest episodes (p-4), and everything made of shelves, which is higher than its own box. Those reach 20
+     points further down than the screen. The authors and the narrators scroll in their own box, that has room
+   - adding a podcast */
+html[data-frame~='floating'] #content.playerOpen > .overflow-y-auto:not(.py-8)::after,
+html[data-frame~='floating'] #content.playerOpen > div > .overflow-y-auto:not(#bookshelf-wrapper):not(.media-item-container)::after,
+html[data-frame~='floating'] #content.playerOpen #bookshelf-wrapper > .min-h-full::after,
+html[data-frame~='floating'] #content.playerOpen #bookshelf-wrapper > .p-4::after,
+html[data-frame~='floating'] #content.playerOpen #bookshelf:not(.overflow-y-auto)::after,
+html[data-frame~='floating'] #content.playerOpen #bookshelf-wrapper > div > .overflow-y-auto:not(#bookshelf)::after {
+  content: '';
+  display: block;
+  height: calc(120px + env(safe-area-inset-bottom));
+}
+html[data-frame~='floating'] #content.playerOpen #bookshelf-wrapper > .min-h-full::after,
+html[data-frame~='floating'] #content.playerOpen #bookshelf-wrapper > .p-4::after {
+  height: calc(140px + env(safe-area-inset-bottom));
+}
+/* What is written below a cover reaches out of its shelf */
+html[data-frame~='floating'] #content.playerOpen #bookshelf:not(.overflow-y-auto)::after {
+  height: calc(164px + env(safe-area-inset-bottom));
+}
+/* The account doesn't scroll at all, and its last line sticks to the bottom. On a phone that isn't tall enough for both, the line
+   follows the buttons, and the page can be pushed up */
+html[data-frame~='floating'] #content.playerOpen > .p-4:not(.overflow-y-auto) {
+  overflow-y: auto;
+}
+html[data-frame~='floating'] #content.playerOpen > .p-4:not(.overflow-y-auto)::after {
+  content: '';
+  display: block;
+  height: calc(104px + env(safe-area-inset-bottom));
+}
+html[data-frame~='floating'] #content.playerOpen > .p-4:not(.overflow-y-auto) > .absolute.bottom-0 {
+  bottom: calc(104px + env(safe-area-inset-bottom));
+}
+@media (max-height: 820px) {
+  html[data-frame~='floating'] #content.playerOpen > .p-4:not(.overflow-y-auto) > .absolute.bottom-0 {
+    position: static;
+  }
+}
+
+/* The page of an e-book in a theme's reader is as big as the room it gets there, see borrowed/shared/book-room.js. The app's line
+   below it, with the page you are on, is among the facts */
+.theme-book {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.theme-book > *,
+.theme-book #epub-frame,
+.theme-book #comic-reader,
+.theme-book .mobi-ebook-viewer,
+.theme-book .comicwrapper {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+}
+.theme-book .fixed {
+  display: none;
+}
+.theme-book .mobi-ebook-viewer > div {
+  width: 100%;
+  max-width: none;
+}
+/* A PDF is as wide as its room and can be pushed up and down, so nothing may lie over it. Swiping turns the page */
+.theme-book .absolute.w-1\/2 {
+  pointer-events: none;
+}
