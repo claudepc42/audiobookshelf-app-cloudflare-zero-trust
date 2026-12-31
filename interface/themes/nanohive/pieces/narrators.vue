@@ -6,9 +6,9 @@
         <ui-text-input :value="facts.query" :placeholder="words.search" clearable style="width: 190px" @input="act.search" />
         <ui-dropdown :value="facts.order" :items="orders" small style="width: 160px" @input="act.sort" />
       </div>
-      <div class="nh-nr-grid">
-        <narrator-card v-for="narrator in facts.narrators" :key="narrator.id" :narrator="narrator" :book-forms="words.bookForms" />
-      </div>
+      <ui-near-rows v-slot="{ item: narrator }" :items="facts.narrators" class="nh-nr-grid">
+        <narrator-card :key="narrator.id" :narrator="narrator" :book-forms="words.bookForms" />
+      </ui-near-rows>
     </div>
   </div>
 </template>

@@ -4,9 +4,9 @@
       <input class="p2-field" type="search" :value="facts.query" placeholder="Filter narrators…" aria-label="Filter narrators" @input="act.search($event.target.value)" />
       <px-word :word="facts.order === 'name' ? 'Name' : 'Most books'" :all="['Name', 'Most books']" @click="act.sort(facts.order === 'name' ? 'books' : 'name')" />
     </div>
-    <ul class="p2-rows">
-      <px-line v-for="one in facts.narrators" :id="one.id" :key="one.id" :covers="one.covers" none="mic" :title="one.name" :sub="count(one.books, 'book')" :badge="`x${one.books}`" @open="act.open(one.id)" />
-    </ul>
+    <ui-near-rows v-slot="{ item: one }" :items="facts.narrators" uneven tag="ul" class="p2-rows">
+      <px-line :id="one.id" :key="one.id" :covers="one.covers" none="mic" :title="one.name" :sub="count(one.books, 'book')" :badge="`x${one.books}`" @open="act.open(one.id)" />
+    </ui-near-rows>
     <px-end :loading="facts.loading" :none="facts.narrators.length ? '' : facts.query ? 'Nobody with that name' : 'No narrators yet'" />
   </div>
 </template>

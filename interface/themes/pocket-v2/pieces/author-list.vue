@@ -1,11 +1,11 @@
 <template>
   <!-- Pick your player: portraits side by side -->
   <div class="p2-list">
-    <ul class="p2-faces">
-      <li v-for="author in facts.entries" :key="author.id" :data-entry="author.id">
+    <ui-near-rows v-slot="{ item: author }" :items="facts.entries" uneven tag="ul" class="p2-faces">
+      <li :key="author.id" :data-entry="author.id">
         <button type="button" @click="act.open(author.id)"><px-cover :src="author.photo" none="user" /><b>{{ author.name }}</b><em>x{{ author.books }}</em></button>
       </li>
-    </ul>
+    </ui-near-rows>
     <px-end :loading="facts.loading" :none="facts.entries.length ? '' : facts.offline ? 'No connection' : 'No authors yet'" />
   </div>
 </template>

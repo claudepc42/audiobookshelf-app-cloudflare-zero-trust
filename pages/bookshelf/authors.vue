@@ -1,11 +1,9 @@
 <template>
   <div>
     <div id="bookshelf" class="w-full h-full p-4 overflow-y-auto">
-      <div class="flex flex-wrap justify-center">
-        <template v-for="author in authors">
-          <cards-author-card :key="author.id" :author="author" :width="cardWidth" :height="cardHeight" class="p-2" />
-        </template>
-      </div>
+      <ui-near-rows v-slot="{ item: author }" :items="authors" class="flex flex-wrap justify-center">
+        <cards-author-card :key="author.id" :author="author" :width="cardWidth" :height="cardHeight" class="p-2" />
+      </ui-near-rows>
     </div>
   </div>
 </template>
@@ -41,6 +39,7 @@ export default {
         if (this.currentLibraryId !== libraryId) return
         this.authors = response.authors
         this.$eventBus.$emit('bookshelf-total-entities', this.authors.length)
+        this.savePictures()
       })
       this.authors = await this.$nativeHttp
         .get(`/api/libraries/${libraryId}/authors`)
@@ -52,6 +51,12 @@ export default {
       console.log('Loaded authors', this.authors)
       this.$eventBus.$emit('bookshelf-total-entities', this.authors.length)
       this.loading = false
+      this.savePictures()
+    },
+    // Those further down as well, so that only the first visit ever has to wait for pictures
+    savePictures() {
+      const withPicture = this.authors.filter(({ imagePath }) => imagePath)
+      this.$coverCache.saveAhead(withPicture.map(({ id, updatedAt }) => `/api/authors/${id}/image?ts=${updatedAt}`))
     },
     authorAdded(author) {
       if (!this.authors.some((au) => au.id === author.id)) {
