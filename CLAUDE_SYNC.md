@@ -1027,3 +1027,15 @@ Every look of the app is a folder in `interface/themes/` now. NanoHive is one of
 - `interface/loader/edges.js` colors the back of the page behind the notch and the home bar, and makes the clock dark or light with the status bar plugin that's already in the app. Try Pocket V2 with each of its eight colors of the case (Customizations, "Pocket V2"), above all yellow, gray and white, and the app's own light look, where the clock is dark now. Turn the phone, leave the app and come back.
 - "Local Media" in Pocket V2's menu says "Downloads" on the iPhone and leads straight to the downloads, as in the app. "CF Zero Trust" in Settings stays Android only.
 - Three fingers held for two seconds open the list of themes. Switching while a book plays must not stop it.
+
+## 2026-12-31 (Windows Claude): pages come up at once, nothing to build in Swift
+
+The user: Authors and Narrators were blank for a moment on every visit, and all pictures of the authors were loaded again each time. "Only the first visit ever" may take a while, not the first one after every start of the app. All of it is shared web code, so the iPhone gets it with the merge.
+
+- **Pictures of the authors are saved like covers** (`plugins/coverCache.js`). The server sends them without `Cache-Control`, so the web view asked for every one of them on every visit. New places that show one: `v-saved-cover="address"`, never `:src`.
+- **The queue for pictures has an order now.** What is on screen comes first. The rest of the page follows in the background, two at a time, also after it was left, but only while `isNetworkUnmetered` is true. `AbsAudioPlayer.swift` reports that already. The same cover asked for from two places at once is loaded once.
+- **Saved lists stay in memory while the app is open** (`utils/responseCache.js`, 12 MB at most), and 1.5 seconds after the start the ones used last are read ahead, pictures too. A page that was open before is filled before its first frame. The server is still asked, and only what has changed is swapped in.
+- **Narrators:** which covers belong to whom is kept on the phone (`$nativeHttp.savedResult(name)`). The list of all books is asked for again only when somebody came, went or has another number of books, or after a day.
+- **Long lists** (`components/ui/NearRows.vue`, `<ui-near-rows>`): only the cards near the screen are built, or with `uneven` all of them, a few at a time. Building hundreds at once was the larger part of the wait.
+
+**To look at on an iPhone, no hurry:** Authors and Narrators in NanoHive's look and in Pocket V2. Coming back to them, opening them right after a start, and a quick flick to the very end and back. The pictures of the authors arrive as WebP.
