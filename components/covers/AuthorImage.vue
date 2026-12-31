@@ -14,13 +14,15 @@
       <path d="M151.336 159.01L159.048 166.762L82.7048 242.703L74.973 242.683L74.9934 234.951L151.336 159.01Z" fill="white" stroke="white" stroke-width="10px" />
     </svg>
     <div v-else class="w-full h-full relative">
-      <div v-if="showCoverBg" class="cover-bg absolute" :style="{ backgroundImage: `url(${imgSrc})` }" />
-      <img ref="img" :src="imgSrc" @load="imageLoaded" class="absolute top-0 left-0 h-full w-full" :class="coverContain ? 'object-contain' : 'object-cover'" />
+      <div v-if="showCoverBg" v-saved-cover.bg="imgSrc" class="cover-bg absolute" />
+      <img ref="img" v-saved-cover="imgSrc" @load="imageLoaded" @error="imageFailed" class="absolute top-0 left-0 h-full w-full" :class="coverContain ? 'object-contain' : 'object-cover'" />
     </div>
   </nuxt-link>
 </template>
 
 <script>
+import { retryImageLoad, rememberCover } from '@/plugins/imageRetry'
+
 export default {
   props: {
     author: {
@@ -68,7 +70,11 @@ export default {
     }
   },
   methods: {
+    imageFailed(e) {
+      retryImageLoad(e.target)
+    },
     imageLoaded() {
+      rememberCover(this.$refs.img)
       var aspectRatio = 1.25
       if (this.$refs.wrapper) {
         aspectRatio = this.$refs.wrapper.clientHeight / this.$refs.wrapper.clientWidth

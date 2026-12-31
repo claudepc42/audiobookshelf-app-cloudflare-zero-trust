@@ -2,11 +2,16 @@
 // server is still asked, and if the answer differs it is handed to whoever is watching that key, so the page
 // swaps in the new data. In a dead zone the saved copy simply stays.
 //
+// The copies are on the phone's storage, so they are still there after the app was closed, and they never expire. The
+// ones used last are kept in memory as well while the app is open: reading the storage takes a moment, and for that
+// moment a page was blank each time it was opened.
+//
 // Entries are keyed by server, user and request path, so one account never sees another's data.
 // Only the paths in CACHEABLE are saved. Search, listening position (/api/me/progress), sign-in and the
 // NanoHive backend are deliberately not.
 
 export const MAX_BYTES = 50 * 1024 * 1024
+export const MAX_IN_MEMORY = 12 * 1024 * 1024
 const DB_NAME = 'abs-page-cache'
 
 const CACHEABLE = [
@@ -69,19 +74,61 @@ export function createIdbStorage() {
   }
 }
 
-export function createResponseCache({ storage, maxBytes = MAX_BYTES, onSavedCopyUsed = () => {} }) {
+export function createResponseCache({ storage, maxBytes = MAX_BYTES, maxInMemory = MAX_IN_MEMORY, onSavedCopyUsed = () => {} }) {
   let writesSinceTrim = 0
+  // Key -> text, the one used last at the end
+  const memory = new Map()
+  let inMemory = 0
+  // Counts what was removed, so a copy that was still being read at that moment doesn't come back
+  let removals = 0
   const watchers = new Map()
   // A newer answer that arrived before its page started watching (pages that load before they are drawn)
   const latest = new Map()
 
+  const forget = (key) => {
+    if (!memory.has(key)) return
+    inMemory -= memory.get(key).length
+    memory.delete(key)
+  }
+
+  const keepInMemory = (key, text) => {
+    forget(key)
+    // One huge answer must not push out all the others
+    if (text.length > maxInMemory / 4) return
+    memory.set(key, text)
+    inMemory += text.length
+    for (const oldest of memory.keys()) {
+      if (inMemory <= maxInMemory) break
+      forget(oldest)
+    }
+  }
+
+  const readText = async (key) => {
+    const known = memory.get(key)
+    if (known) {
+      keepInMemory(key, known)
+      return known
+    }
+    const before = removals
+    const text = await storage.get(key)
+    // A newer one may have been saved in the meantime, or this one removed
+    if (text && before === removals && !memory.has(key)) keepInMemory(key, text)
+    return text
+  }
+
   const read = async (key) => {
     try {
-      const text = await storage.get(key)
+      const text = await readText(key)
       return text ? { text, data: JSON.parse(text) } : null
     } catch (e) {
       return null
     }
+  }
+
+  const remove = (key) => {
+    removals++
+    forget(key)
+    return storage.remove(key)
   }
 
   // Each watcher gets its own object: pages add their own fields to what they are given
@@ -105,6 +152,7 @@ export function createResponseCache({ storage, maxBytes = MAX_BYTES, onSavedCopy
   }
 
   const save = async (key, text) => {
+    keepInMemory(key, text)
     try {
       await storage.put(key, text)
       if (++writesSinceTrim >= 20) {
@@ -140,7 +188,7 @@ export function createResponseCache({ storage, maxBytes = MAX_BYTES, onSavedCopy
         },
         async (error) => {
           // Gone on the server: don't bring it back from the saved copy later
-          if (error?.status === 404) storage.remove(key).catch(() => {})
+          if (error?.status === 404) remove(key).catch(() => {})
           else if (canUseSavedCopy(error) && (await saved)) onSavedCopyUsed()
         }
       )
@@ -159,11 +207,39 @@ export function createResponseCache({ storage, maxBytes = MAX_BYTES, onSavedCopy
       }
     },
 
+    /** Something small that a page worked out from the answers, kept the same way: null when there is none yet */
+    async result(key) {
+      return (await read(key))?.data ?? null
+    },
+    saveResult(key, value) {
+      return save(key, JSON.stringify(value))
+    },
+
+    /**
+     * Reads the copies whose keys start with `prefix` into memory, the ones used last first, so that not even the
+     * first visit after a start has to wait for the storage.
+     */
+    async readAhead(prefix) {
+      try {
+        const rows = (await storage.list()).filter((row) => row.key.startsWith(prefix)).sort((a, b) => b.used - a.used)
+        for (const { key, size } of rows) {
+          if (inMemory + size > maxInMemory) break
+          if (size <= maxInMemory / 4) await readText(key)
+        }
+      } catch (e) {
+        console.warn('[responseCache] Failed to read ahead', e)
+      }
+    },
+
     async removeServer(serverId) {
       try {
+        removals++
+        for (const key of [...memory.keys()]) {
+          if (key.startsWith(`${serverId}|`)) forget(key)
+        }
         const rows = await storage.list()
         for (const row of rows) {
-          if (row.key.startsWith(`${serverId}|`)) await storage.remove(row.key)
+          if (row.key.startsWith(`${serverId}|`)) await remove(row.key)
         }
       } catch (e) {
         console.warn('[responseCache] Failed to remove server entries', e)

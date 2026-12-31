@@ -102,12 +102,26 @@ export default function ({ store, $db, $socket }, inject) {
     }
   })
 
-  // Saved copies are only for the active server's own requests
-  const savedPageKey = (url) => {
+  // Saved copies are only for the active server's own requests, and each user has their own
+  const savedFor = () => {
     const serverId = store.state.user.serverConnectionConfig?.id
     const userId = store.state.user.user?.id
-    return serverId && userId && isCacheable(url) ? `${serverId}|${userId}|${url}` : null
+    return serverId && userId ? `${serverId}|${userId}|` : null
   }
+  const savedPageKey = (url) => {
+    const account = savedFor()
+    return account && isCacheable(url) ? `${account}${url}` : null
+  }
+
+  // Once the first page had its turn, the saved copies of whoever is signed in are read ahead
+  const READ_AHEAD_AFTER_MS = 1500
+  store.watch(
+    savedFor,
+    (account) => {
+      if (account) setTimeout(() => account === savedFor() && pageCache.readAhead(account), READ_AHEAD_AFTER_MS)
+    },
+    { immediate: true }
+  )
 
   const nativeHttp = {
     // Whether this connection went through Cloudflare/SSO at all.
@@ -713,8 +727,10 @@ export default function ({ store, $db, $socket }, inject) {
         if (left > 0) inFlightGets.set(key, left)
         else inFlightGets.delete(key)
       }
-      // Read before request(), which edits options
-      const cacheKey = options.serverConnectionConfig ? null : savedPageKey(url)
+      // Read before request(), which edits options. `savedCopy: false` is for long answers that are only a step to something
+      // else (see savedResult): no copy is shown or kept
+      const cacheKey = options.serverConnectionConfig || options.savedCopy === false ? null : savedPageKey(url)
+      delete options.savedCopy
 
       const promise = this.request('GET', url, undefined, options)
       promise.then(done, done)
@@ -724,6 +740,20 @@ export default function ({ store, $db, $socket }, inject) {
     watch(url, callback) {
       const key = savedPageKey(url)
       return key ? pageCache.watch(key, callback) : () => {}
+    },
+    // For something small that was worked out from a long answer, so that the long one isn't needed on every visit. Kept like
+    // the saved copies, for the server and user of this moment, also when somebody else signs in before it is written.
+    // read() gives null when there is none yet
+    savedResult(name) {
+      const account = savedFor()
+      const key = account && `${account}result:${name}`
+      return {
+        key,
+        read: async () => (key ? pageCache.result(key) : null),
+        write: async (value) => {
+          if (key) await pageCache.saveResult(key, value)
+        }
+      }
     },
     removeSavedPages(serverConnectionConfigId) {
       return pageCache.removeServer(serverConnectionConfigId)

@@ -26,6 +26,9 @@ function shouldFetchCoverViaNativeHttp(coverUrl) {
 export async function getAverageColorFromCoverUrl(vm, fullCoverUrl) {
   if (!fullCoverUrl) return null
 
+  const known = await vm.$coverCache?.colorOf?.(fullCoverUrl)
+  if (known) return known
+
   const fac = new FastAverageColor()
   let objectUrl = null
   try {
@@ -49,8 +52,9 @@ export async function getAverageColorFromCoverUrl(vm, fullCoverUrl) {
       resource = objectUrl
     }
 
-    const color = await fac.getColorAsync(resource)
-    return { rgba: color.rgba, isLight: color.isLight }
+    const { rgba, isLight } = await fac.getColorAsync(resource)
+    if (saved) vm.$coverCache.rememberColor?.(fullCoverUrl, { rgba, isLight }, saved)
+    return { rgba, isLight }
   } catch (e) {
     console.error('[coverAverageColor]', e)
     return null
