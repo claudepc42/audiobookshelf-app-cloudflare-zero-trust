@@ -207,6 +207,8 @@ export default {
   levels: ['The slowest of all, but it sticks to everything', 'Found a bicycle, and climbs with it', 'Now it goes really fast', 'A monster truck. No rock is too steep', 'All aboard! A whole train'],
   home: 2,
   icon: ['............###.###', '...........#..##..#', '....####...#.###.##', '..##....##..###.###', '.#..####..#..#...#.', '#..#....#..#.#..#..', '#.#..##..#.###..#..', '#.#.#..#.#.#.....#.', '#.#..#.#.#.#.....#.', '#..#...#..#...##.#.', '.#..###..#......#..', '##......##......#..', '#..######......#...', '.##############....'],
+  // The slowest of all. A train needs its time to brake, the race car doesn't
+  pace: ({ level }) => [[], [6, 16], [4, 23], [2, 38], [3, 27], [7, 21]][level],
   high: (level) => (level === 1 ? 15 : 12),
   head: () => 12,
   tall: (level) => [0, 15, 24, 15, 30, 23][level],

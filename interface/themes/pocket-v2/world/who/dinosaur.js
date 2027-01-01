@@ -152,6 +152,8 @@ export default {
   levels: ['An egg. What could be in there?', 'It has hatched! Small, and not good at jumping', 'It grows, and jumps', 'All grown up. The ground shakes when it lands', 'The meteor came. It got on'],
   home: 5,
   icon: ['....####....', '..##....##..', '..#......#..', '.#...##...#.', '.#...##...#.', '#.........##', '#.......#..#', '#..#.......#', '#......##..#', '.#.....##.#.', '..#......#..', '...######...'],
+  // The egg rolls, the small one trips along, and the meteor is about as quick as it gets
+  pace: ({ level }) => [[], [4, 20], [6, 18], [5, 26], [5, 21], [4, 38]][level],
   high: (level) => TALL[level],
   clumsy: 2,
   fall: ({ level }) => (level === 1 ? { bounce: 0.58, from: 42 } : level > 3 ? { bounce: 0.15, from: 150, up: 100 } : {}),

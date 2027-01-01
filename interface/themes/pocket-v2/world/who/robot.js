@@ -105,7 +105,7 @@ const STATES = {
     const busy = world.things.some((thing) => (thing.rolls || !thing.through) && thing.x < him.x + 40 && thing.x + thing.wide > him.x - 14)
     if (busy || him.since < 0.7) him.y += (lifts.top + 2 - him.y) * Math.min(1, dt * 2.2)
     else him.y = Math.max(0, him.y - Math.max(5, him.y * 1.6) * dt)
-    him.x += between(-9, (world.target - him.x) * 1.5, 9) * dt
+    him.x += between(-3, (world.target - him.x) * 1.5, 9) * dt
     if (!busy && him.y <= 0) world.do('walk')
   },
   // A giant from an old film: up goes the foot, over the thing, and down. Then it walks on as if nothing had been there
@@ -225,6 +225,8 @@ export default {
   name: 'Robot',
   levels: ['Small, on tracks, with one eye and a spring', 'It has grown, and has two arms', 'With a crane, and a drone it built itself', 'Jet wings. Floats over everything', 'A giant. Doesn’t walk around things'],
   icon: ['....#....', '....#....', '#########', '#.......#', '#..#..#.#', '#..#..#.#', '#.......#', '#########', '.#######.', '.##...##.', '..#####..', '...###...', '..##.##..', '..#...#..', '..##.##..', '...###...'],
+  // The giant takes its time, its steps are heavy
+  pace: ({ level }) => [[], [4, 18], [4, 22], [4, 20], [3, 30], [6, 19]][level],
   high: (level) => TALL[level],
   fall: ({ level }) => ({ bounce: 0.2, from: 140, ...(level === 5 && { up: 90 }) }),
   home: 1,

@@ -130,6 +130,8 @@ export default {
   levels: ['An apprentice. When a spell goes wrong, he is the frog', 'Hat, beard and staff. Now they work', 'An owl keeps an eye on everything', 'A flying carpet. Boxes float away', 'With the stars around him. Everything turns into light'],
   home: 6,
   icon: ['...##.......', '..###.......', '..####......', '.######...#.', '###########.', '...#.#....#.', '..........#.', '..##....###.', '.####..####.', '.##########.', '.########.#.', '#########.#.', '#########.#.', '#########.#.'],
+  // With dignity, except for the apprentice. The carpet is quick
+  pace: ({ level }) => [[], [4, 21], [6, 17], [6, 17], [3, 28], [5, 18]][level],
   high: (level) => TALL[level],
   head: (level) => [0, 13, 21, 21, 21, 24][level],
   tall: (level) => [0, 15, 26, 26, 39, 34][level],

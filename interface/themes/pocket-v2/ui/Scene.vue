@@ -30,9 +30,6 @@ export default {
       clearTimeout(this.signs)
       this.signs = setTimeout(() => (this.sign = ''), 2600)
     },
-    checkpoint() {
-      this.$refs.stage.checkpoint()
-    },
     // First you see how it happened, then comes the word for it
     evolve(text) {
       this.word = text

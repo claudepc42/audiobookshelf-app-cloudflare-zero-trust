@@ -30,10 +30,9 @@ export default {
     far: { type: Number, default: 0 },
     playing: Boolean,
     speed: { type: Number, default: 1 },
-    // What the way from one gate to the other stands for: { book, start, end, position }, in seconds
+    // The chapter, or the whole book when it has none, and where you are: { book, start, end, position }, in seconds
     way: { type: Object, default: () => ({ book: '', start: 0, end: 1, position: 0.4 }) },
-    // Where the next chapter begins, when the way is the whole book
-    next: { type: Number, default: null },
+    // All the bookmarks of the book: { id, time }
     marks: { type: Array, default: () => [] },
     // Which landscape he walks through, see world/lands.js. open: with its sky and its hills, not in front of a cover
     land: { type: Number, default: 0 },
@@ -46,18 +45,14 @@ export default {
   computed: {
     covered() {
       return !this.alone && windows.open.length > 0
-    },
-    flags() {
-      const { start, end } = this.way
-      return this.marks.filter(({ time }) => time >= start && time < end).map(({ id, time }) => ({ id, share: (time - start) / (end - start) }))
     }
   },
   watch: {
     way(now, before) {
       this.follow(now, before)
     },
-    flags() {
-      this.world.mark(this.flags)
+    marks() {
+      this.world.mark(this.marks)
     },
     playing: 'tell',
     speed: 'tell',
@@ -93,46 +88,15 @@ export default {
       Object.assign(this.world, { playing: this.playing, speed: this.speed, far: this.far, land: this.land, open: this.open, secret: this.secret, covered: this.covered })
       this.world.become(figureOf(this.figure), this.level)
     },
-    shareOf({ start, end, position }) {
-      return end > start ? (position - start) / (end - start) : 0
-    },
     begin() {
-      const { world } = this
-      world.share = Math.max(0, Math.min(1, this.shareOf(this.way)))
-      world.clear()
-      world.mark(this.flags)
-      this.before = this.next
+      this.world.book(this.way, this.marks)
     },
     // What happened in the book, and what that means down here
     follow(now, before) {
-      const { world } = this
       if (now.book !== before.book) return this.begin()
       const went = now.position - before.position
-      const heard = went >= 0 && went < JUMP
-      const share = this.shareOf(now)
-      world.until = this.next === null ? null : (this.next - now.position) / this.speed
-      // A chapter has ended somewhere on the way through the whole book
-      const passed = this.next !== null && this.before !== null && this.next > this.before
-      this.before = this.next
-      if (now.start === before.start && now.end === before.end) {
-        world.move(share, heard)
-        if (passed && heard) this.checkpoint()
-        return
-      }
-      world.share = share
-      // Only another bar was picked, or the next chapter has begun
-      if (went) this.pass(heard && now.start > before.start ? 'heard' : now.start > before.start ? 'ahead' : 'back')
-      world.marked = false
-      world.mark(this.flags)
-    },
-    pass(how) {
-      this.world.chapter(how)
-      if (how === 'heard') this.$emit('checkpoint')
-    },
-    // Used from outside
-    checkpoint() {
-      this.world.reach()
-      this.$emit('checkpoint')
+      if (went > -1 && went < JUMP) this.world.hear(now)
+      else this.world.skip(now)
     },
     // How it got to its new level, played as a little scene
     evolve() {
@@ -169,6 +133,8 @@ export default {
       // In small steps, so it is the same however often it is drawn
       for (let left = Math.min(0.25, since / 1000); left > 0.0005; left -= 1 / 60) world.step(Math.min(left, 1 / 60))
       if (played && !world.story) this.$emit('grown')
+      if (world.reached) this.$emit('checkpoint')
+      world.reached = false
       this.draw(now / 1000)
     },
     draw(time) {

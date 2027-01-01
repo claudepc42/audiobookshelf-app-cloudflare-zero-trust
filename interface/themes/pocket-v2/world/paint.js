@@ -8,25 +8,27 @@ import { barrel, BOOKS, CRATE, FLAT, GATE, LAMP, PENNANT, PINCERS, POLE, SLEEPY,
    that into a picture, see ui/Stage.vue. Whoever goes along draws himself, see who/. */
 const TONES = { '#': 1, x: 2, o: 3, ':': 4 }
 
-function gate(to, world, x, lit, flash) {
+function gate(to, world, { x, wide, lit }) {
   const base = world.high - 1
-  stamp(to, dotsOf(GATE, Math.round(x) - 10, base))
+  const left = Math.round(x)
+  stamp(to, dotsOf(GATE, left, base))
   const top = base - GATE.length + 1
-  for (let k = 0; k < LAMP.wide; k++) set(to, Math.round(x) - 10 + LAMP.x + k, top + LAMP.y, lit ? 4 : 2)
+  for (let k = 0; k < LAMP.wide; k++) set(to, left + LAMP.x + k, top + LAMP.y, lit ? 4 : 2)
+  const flash = lit ? shining(world) : 0
   if (!flash) return
   // The lamp shines
   for (let k = 0; k < 7; k++) {
     const way = Math.PI + (k * Math.PI) / 6
-    for (let r = 6; r < 6 + flash; r += 2) set(to, Math.round(x + Math.cos(way) * r), Math.round(top + 1 + Math.sin(way) * r * 0.8), 4)
+    for (let r = 6; r < 6 + flash; r += 2) set(to, Math.round(x + wide / 2 + Math.cos(way) * r), Math.round(top + 1 + Math.sin(way) * r * 0.8), 4)
   }
 }
 // How far the light of a lamp reaches that has just gone on
 const shining = ({ lit }) => (lit ? Math.min(16, (1.7 - lit) * 24) * Math.min(1, lit * 3) : 0)
 
 function flag(to, world, one, time) {
-  const x = Math.round(world.at(one.share) + world.shift) + 5
+  if (one.up <= 0) return
+  const x = Math.round(one.x)
   const base = world.high - 1
-  if (one.up <= 0) return one.planted ? stamp(to, [[x, base, 1], [x, base - 1, 1], [x, base - 2, 1]]) : undefined
   const pole = Math.round(3 + (POLE - 3) * Math.min(1, one.up * 1.6))
   const dots = Array.from({ length: pole }, (_, y) => [x, base - y, 1])
   if (one.up > 0.5) PENNANT.forEach((row, y) => [...row].forEach((dot, c) => dots.push([x + 1 + c, base - pole + 1 + y + (c > 2 ? Math.round(Math.sin(time * 5 + c * 0.9 + x) * 0.8) : 0), TONES[dot]])))
@@ -115,19 +117,13 @@ export function paint(world, to, time) {
   if (world.open) heaven(world, to, time)
   else to.dots.fill(0)
   const base = world.high - 1
-  const chapter = world.wide - 26
 
   landscape(to, world, time, world.alone || world.open ? LOOKS.day : LOOKS.cover, world.scenery)
 
-  // What stands still: the gates and the bookmarks
-  for (let k = -1; k < 3 && !world.alone; k++) {
-    const x = world.at(k) + world.shift
-    if (x > -12 && x < world.wide + 12) gate(to, world, x, k < 1, k === 0 && world.shift ? shining(world) : 0)
-  }
-  if (Math.abs(world.shift) < chapter * 0.5) world.flags.forEach((one) => flag(to, world, one, time))
-
+  // What stands on the ground: the bookmarks, the gates and whatever is in his way
+  world.flags.forEach((one) => flag(to, world, one, time))
   world.things.forEach((thing) => {
-    if (thing.kind === 'gate') return gate(to, world, thing.x + 10, thing.lit, thing.lit ? shining(world) : 0)
+    if (thing.kind === 'gate') return gate(to, world, thing)
     const [x, y] = [Math.round(thing.x), base - Math.round(thing.y)]
     if (thing.becomes) return figure.thing?.(to, thing, x, y, time)
     const rows = thing.flat ? FLAT.map((row) => row.repeat(Math.ceil(thing.wide / 13)).slice(0, thing.wide)) : PICTURES[thing.kind](thing)

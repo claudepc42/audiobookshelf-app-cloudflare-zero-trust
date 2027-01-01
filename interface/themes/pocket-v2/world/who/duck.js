@@ -78,14 +78,16 @@ const STATES = {
     }
     if (way.there) {
       if (way.up && level === 1 && him.y > here) him.x += 13 * dt
-      way.up = level === 1 ? here < way.top : here > 0
+      // A barrel has rolled on before a chick could rest on it
+      const ahead = world.things.includes(way.thing) && way.thing.x + way.thing.wide > him.x
+      way.up = level === 1 ? here < way.top && ahead : here > 0
       if (!way.up) him.y = Math.max(world.floor(him.x), him.y - (level === 1 ? 30 : 38) * dt)
       if (!way.up && him.y <= world.floor(him.x)) {
         if (level < 4) world.dust(him.x, him.y, 2, 6)
         return world.do('walk')
       }
     }
-    him.x += between(-9, (world.target - him.x) * 1.5, 9) * dt
+    him.x += between(-3, (world.target - him.x) * 1.5, 9) * dt
     if (him.since > 14) world.do('walk')
   },
   // Stops above it, and up it goes
@@ -121,6 +123,8 @@ export default {
   levels: ['Just a chick. Flaps over things, and has to rest on top', 'All grown up, and a captain', 'Three little ones come along', 'Got a pilot’s license', 'Where did it get the UFO?'],
   home: 3,
   icon: ['.........####...', '........######..', '........###:##..', '........######oo', '........#####ooo', '#........####...', '##......#####...', '####.########...', '.############...', '.###########....', '..#########.....', '...#######......', '.....#..#.......', '.....##.##......'],
+  // Small steps. The plane can't fly as slowly as the UFO, which nearly stands still
+  pace: ({ level }) => [[], [7, 18], [6, 17], [6, 17], [5, 33], [1, 40]][level],
   high: (level) => [0, 10, 19, 19, 21, 25][level],
   head: (level) => [0, 10, 15, 15, 15, 15][level],
   tall: (level) => [0, 10, 18, 18, 24, 26][level],

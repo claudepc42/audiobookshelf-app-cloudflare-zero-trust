@@ -135,6 +135,8 @@ export default {
   solid: false,
   brakes: ({ level }) => level === 4,
   notices: ({ level }) => (level === 5 ? 34 : 22),
+  // Hardly ever in a hurry, only the pumpkin is
+  pace: ({ level }) => [[], [5, 17], [5, 16], [5, 16], [6, 18], [3, 24]][level],
   high: (level) => TALL[level],
   tall: (level) => [0, 15, 27, 27, 30, 36][level],
   barrel(world, barrel) {

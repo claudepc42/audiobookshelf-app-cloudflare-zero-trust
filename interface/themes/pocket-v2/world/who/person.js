@@ -31,7 +31,7 @@ function poseOf(world, time) {
   switch (him.does) {
     case 'walk':
       if (world.level === 4) return world.playing && time % 2.4 < 0.4 ? POSES.walk[0] : world.playing || him.pace > 3 ? POSES.ride[0] : pick(POSES.stand, time * 1.6)
-      if (Math.abs(world.target - him.x) > 1.2 && him.pace > world.roll + 9) return pick(POSES.run, him.stride * 1.5)
+      if (Math.abs(world.target - him.x) > 1.2 && him.pace > Math.max(9, world.roll * 1.6)) return pick(POSES.run, him.stride * 1.5)
       return him.pace > 1.5 ? pick(POSES.walk, him.stride * 2) : pick(POSES.stand, time * 1.6)
     case 'flip':
       return POSES.jump[1]
@@ -71,6 +71,8 @@ export default {
   levels: ['Climbs over things. Barrels can knock him over', 'Not alone any more: a dog. Turns somersaults', 'A cape, and it is a parachute, too', 'A skateboard on top of that', 'A motorcycle, and the dog has the sidecar'],
   home: 0,
   icon: ['....####.....', '...######....', '..##.####....', '.###.##.#....', '.###.####....', '..##.###.....', '....####.....', '...#####.....', '..#######.#..', '.##.####.##..', '.#..#####....', '....#####....', '...###.###...', '..###...##...', '###......##..', '##.......###.'],
+  // Strolls and jogs, lets the board roll out, and the motorcycle is the quickest way
+  pace: ({ level }) => [[], [5, 23], [5, 23], [5, 24], [4, 29], [2, 36]][level],
   high: () => 17,
   tall: (level) => (level < 4 ? 16 : level === 4 ? 20 : 23),
   neck({ him, hand, level }) {

@@ -16,7 +16,7 @@
             <button type="button" class="p2-ib" aria-label="Options" @click="showMore"><px-icon n="dots" :s="26" /></button>
           </span>
         </div>
-        <px-scene ref="scene" :cover="facts.cover" :open="own.picture !== 'cover'" :playing="facts.playing" :speed="facts.speed" :way="way" :next="byChapter || !facts.chapter ? null : facts.chapter.end" :marks="facts.marks" :land="land" :figure="friend ? friend.id : 1" :level="friend ? friend.level : 1" :far="friend && friend.to ? (friend.points - friend.from) / (friend.to - friend.from) : 0" @grown="seen">
+        <px-scene ref="scene" :cover="facts.cover" :open="own.picture !== 'cover'" :playing="facts.playing" :speed="facts.speed" :way="way" :marks="facts.marks" :land="land" :figure="friend ? friend.id : 1" :level="friend ? friend.level : 1" :far="friend && friend.to ? (friend.points - friend.from) / (friend.to - friend.from) : 0" @grown="seen">
           <p v-if="sleepText()" class="p2-moon"><px-icon n="moon" :s="26" />{{ sleepText() }}</p>
           <p v-if="facts.waiting" class="p2-loading">{{ $strings.MessageLoading }}</p>
         </px-scene>
@@ -92,9 +92,10 @@ export default {
     book() {
       return { start: 0, end: this.facts.length }
     },
-    // For the little guy: from where to where, and where you are
+    // For the little guy. He walks through the chapter, also when the bar shows the whole book
     way() {
-      return { book: `${this.facts.title} ${Math.round(this.facts.length)}`, ...this.stretch, position: this.facts.position }
+      const { title, length, chapter, position } = this.facts
+      return { book: `${title} ${Math.round(length)}`, start: chapter ? chapter.start : 0, end: chapter ? chapter.end : length, position }
     },
     // The one you have picked. Otherwise every chapter has its own, and without chapters it changes every quarter of an hour
     land() {
