@@ -4832,6 +4832,15 @@ textarea.p2-field {
   font-size: calc(72 * var(--p2-big));
   line-height: 0.8;
 }
+.p2-says-now {
+  display: grid;
+}
+.p2-says-now > * {
+  grid-area: 1 / 1;
+}
+.p2-not-now {
+  visibility: hidden;
+}
 .p2-blink-slow {
   animation: p2-blink-soft 2s steps(1) infinite;
 }

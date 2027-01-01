@@ -13,7 +13,8 @@ export default {
       downloadItemListener: null,
       completeListener: null,
       itemPartUpdateListener: null,
-      queueChangedListener: null
+      queueChangedListener: null,
+      waitingListener: null
     }
   },
   computed: {
@@ -80,6 +81,9 @@ export default {
     },
     onQueueChanged(data) {
       if (!data.hasWork) this.$store.commit('globals/clearItemDownloads')
+    },
+    onWaiting(data) {
+      this.$store.commit('globals/setItemDownloadsWaitingFor', data.waitingFor)
     }
   },
   async mounted() {
@@ -87,12 +91,14 @@ export default {
     this.itemPartUpdateListener = await AbsDownloader.addListener('onDownloadItemPartUpdate', (data) => this.onDownloadItemPartUpdate(data))
     this.queueChangedListener = await AbsDownloader.addListener('onQueueChanged', (data) => this.onQueueChanged(data))
     this.completeListener = await AbsDownloader.addListener('onItemDownloadComplete', (data) => this.onItemDownloadComplete(data))
+    this.waitingListener = await AbsDownloader.addListener('onWaiting', (data) => this.onWaiting(data))
   },
   beforeDestroy() {
     this.downloadItemListener?.remove()
     this.completeListener?.remove()
     this.itemPartUpdateListener?.remove()
     this.queueChangedListener?.remove()
+    this.waitingListener?.remove()
   }
 }
 </script>

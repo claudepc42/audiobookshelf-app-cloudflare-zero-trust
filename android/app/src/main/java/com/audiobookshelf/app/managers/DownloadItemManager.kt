@@ -76,7 +76,9 @@ class DownloadItemManager(
   private val holds = mutableMapOf<String, Hold>()
   // The login the user was asked to renew, per server, so that a later try with the same one doesn't ask again
   private val askedToRenew = mutableMapOf<String, String>()
-  private var shownWaiting: WaitingFor? = null
+  /** What was said last, for a page of the app that starts listening later. Null as soon as one of them tries again. */
+  @Volatile var shownWaiting: WaitingFor? = null
+    private set
 
   interface DownloadEventEmitter {
     fun onDownloadItem(downloadItem: DownloadItem)

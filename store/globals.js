@@ -1,6 +1,7 @@
 export const state = () => ({
   isModalOpen: false,
   itemDownloads: [],
+  itemDownloadsWaitingFor: null, // CONNECTION or CLOUDFLARE_LOGIN while nothing comes in, see DownloadItemManager.kt
   bookshelfListView: false,
   series: null,
   localMediaProgress: [],
@@ -118,6 +119,8 @@ export const mutations = {
     downloadItem.downloadItemParts = downloadItem.downloadItemParts.map((dip) => {
       // Updates carry only what changes while downloading; the rest of the part stays as queued
       let newDip = dip.id == downloadItemPart.id ? { ...dip, ...downloadItemPart } : dip
+      // Something comes in again, so the wait is over. That it is being tried again doesn't show that yet
+      if (Number(newDip.bytesDownloaded) > Number(dip.bytesDownloaded)) state.itemDownloadsWaitingFor = null
 
       totalBytes += newDip.completed ? Number(newDip.bytesDownloaded) : Number(newDip.fileSize)
       totalBytesDownloaded += Number(newDip.bytesDownloaded)
@@ -136,6 +139,10 @@ export const mutations = {
   },
   clearItemDownloads(state) {
     state.itemDownloads = []
+    state.itemDownloadsWaitingFor = null
+  },
+  setItemDownloadsWaitingFor(state, waitingFor) {
+    state.itemDownloadsWaitingFor = waitingFor || null
   },
   setBookshelfListView(state, val) {
     state.bookshelfListView = val

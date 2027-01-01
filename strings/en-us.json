@@ -541,6 +541,7 @@
   "MessageStorageWriteAccessRequired": "You do not have write access to this folder. Would you like to grant access?",
   "MessageWaitingForAvailableStorage": "Waiting for available storage",
   "MessageWaitingForCloudflareLogin": "Waiting for your Cloudflare login. Open the app to sign in.",
+  "MessageWaitingForCloudflareLoginInApp": "Waiting for your Cloudflare login",
   "MessageWaitingForConnection": "Waiting for a connection",
   "MessageWaitingForOthers": "Waiting for others to join…",
   "NoteRSSFeedPodcastAppsHttps": "Warning: Most podcast apps will require the RSS feed URL is using HTTPS",

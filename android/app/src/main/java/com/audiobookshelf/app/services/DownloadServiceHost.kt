@@ -213,7 +213,10 @@ object DownloadServiceHost {
       bridgeEmitter.onQueueChanged(hasWork)
       service?.onQueueChanged(hasWork)
     }
-    override fun onWaiting(waitingFor: DownloadItemManager.WaitingFor) { service?.onWaiting(waitingFor) }
+    override fun onWaiting(waitingFor: DownloadItemManager.WaitingFor) {
+      if (bridgeReady) bridgeEmitter.onWaiting(waitingFor)
+      service?.onWaiting(waitingFor)
+    }
   }
 
   private object NoopEmitter : DownloadItemManager.DownloadEventEmitter {

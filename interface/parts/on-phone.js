@@ -29,7 +29,7 @@ const folders = [
   { id: 'f1', name: 'Audiobooks', kind: 'book', ownStorage: false, items: 12 },
   { id: 'f2', name: 'Podcasts', kind: 'podcast', ownStorage: false, items: 0 }
 ]
-const list = { items: [{ id: 'd1', title: 'Halcyon', percent: 47, files: 5, done: 2 }], files: ['cover.jpg', 'Halcyon 01.mp3', 'Halcyon 02.mp3', 'Halcyon 03.mp3', 'Halcyon 04.mp3'].map((name, i) => ({ id: `p${i}`, of: 'd1', name, size: 38000000, percent: [100, 100, 71, 12, 0][i], done: i < 2, failed: false })) }
+const list = { items: [{ id: 'd1', title: 'Halcyon', percent: 47, files: 5, done: 2 }], files: ['cover.jpg', 'Halcyon 01.mp3', 'Halcyon 02.mp3', 'Halcyon 03.mp3', 'Halcyon 04.mp3'].map((name, i) => ({ id: `p${i}`, of: 'd1', name, size: 38000000, percent: [100, 100, 71, 12, 0][i], done: i < 2, failed: false })), waitingFor: null }
 
 const track = (n) => ({ id: `t${n}`, number: n, name: `Halcyon, part ${n}.mp3`, type: 'audio/mpeg', seconds: 3540 + n * 11, size: 51000000 })
 const one = {
@@ -66,14 +66,17 @@ export default {
     screen: true,
     facts: {
       items: [{ id: 'id', title: 'text', percent: 'percent · of all of its files', files: 'number', done: 'number · of files that are here' }],
-      files: [{ id: 'id', of: 'id · of the item it belongs to', name: 'text', size: 'number · in bytes', percent: 'percent', done: 'yes/no', failed: 'yes/no' }]
+      files: [{ id: 'id', of: 'id · of the item it belongs to', name: 'text', size: 'number · in bytes', percent: 'percent', done: 'yes/no', failed: 'yes/no' }],
+      waitingFor: 'text? · why nothing comes in right now: connection, or login for the one of Cloudflare'
     },
     act: {},
     states: {
       'a book': list,
-      'several things': { items: [...list.items, { id: 'd2', title: 'The Long Quiet', percent: 0, files: 1, done: 0 }], files: [...list.files, { ...list.files[4], id: 'q1', of: 'd2', name: 'pilot.mp3', failed: true }] },
-      'very many files': { items: [{ ...list.items[0], files: 180, done: 71 }], files: Array.from({ length: 180 }, (_, i) => ({ ...list.files[1], id: `v${i}`, name: `Halcyon ${i + 1}.mp3`, percent: i < 71 ? 100 : i < 74 ? 40 : 0, done: i < 71 })) },
-      nothing: { items: [], files: [] }
+      'several things': { items: [...list.items, { id: 'd2', title: 'The Long Quiet', percent: 0, files: 1, done: 0 }], files: [...list.files, { ...list.files[4], id: 'q1', of: 'd2', name: 'pilot.mp3', failed: true }], waitingFor: null },
+      'very many files': { items: [{ ...list.items[0], files: 180, done: 71 }], files: Array.from({ length: 180 }, (_, i) => ({ ...list.files[1], id: `v${i}`, name: `Halcyon ${i + 1}.mp3`, percent: i < 71 ? 100 : i < 74 ? 40 : 0, done: i < 71 })), waitingFor: null },
+      'waiting for a connection': { ...list, waitingFor: 'connection' },
+      'waiting for the login': { ...list, waitingFor: 'login' },
+      nothing: { items: [], files: [], waitingFor: null }
     }
   },
   'local-folders-page': {

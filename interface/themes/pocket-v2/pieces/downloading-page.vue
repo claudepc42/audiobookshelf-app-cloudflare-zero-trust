@@ -3,9 +3,13 @@
   <div class="p2-page">
     <div class="p2-saving">
       <h1 class="p2-total"><b>{{ $strings.HeaderDownloads }} ({{ facts.files.length }})</b></h1>
-      <px-cable arriving :state="failed.length && !running.length ? 'failed' : facts.items.length ? 'busy' : 'idle'" />
+      <px-cable arriving :state="failed.length && !running.length ? 'failed' : facts.items.length && !waits ? 'busy' : 'idle'" />
       <p v-if="!facts.items.length" class="p2-note p2-note-big">Nothing is on its way</p>
-      <template v-else><b>{{ percent }}%</b><p class="p2-blink-slow">NOW SAVING. DON’T PULL THE CABLE</p></template>
+      <template v-else>
+        <b>{{ percent }}%</b>
+        <!-- All of them lie in the same place, so nothing below moves when one is longer than another -->
+        <p class="p2-says-now"><span v-for="(sentence, why) in sentences" :key="why" :class="why === waits ? { 'p2-blink-slow': !waits } : 'p2-not-now'" :aria-hidden="String(why !== waits)">{{ sentence }}</span></p>
+      </template>
     </div>
     <section v-for="item in facts.items" :key="item.id" :data-entry="item.id" class="p2-parcel">
       <h2><b>{{ item.title }}</b><span>{{ item.percent }}%</span></h2>
@@ -44,6 +48,13 @@ export default {
     },
     running() {
       return this.facts.files.filter(({ done, failed }) => !done && !failed)
+    },
+    waits() {
+      return this.facts.waitingFor || ''
+    },
+    // While it waits, the same words as in the phone's notification
+    sentences() {
+      return { '': 'NOW SAVING. DON’T PULL THE CABLE', connection: this.$strings.MessageWaitingForConnection, login: this.$strings.MessageWaitingForCloudflareLoginInApp }
     }
   },
   methods: {

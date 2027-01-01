@@ -41,6 +41,9 @@ class AbsDownloader : Plugin() {
     override fun onQueueChanged(hasWork: Boolean) {
       notifyListeners("onQueueChanged", JSObject().put("hasWork", hasWork))
     }
+    override fun onWaiting(waitingFor: DownloadItemManager.WaitingFor) {
+      notifyListeners("onWaiting", JSObject().put("waitingFor", waitingFor.name))
+    }
   })
 
   override fun load() {
@@ -69,7 +72,7 @@ class AbsDownloader : Plugin() {
     call.resolve()
   }
 
-  /** Replays restored queue items when the frontend subscribes to download events. */
+  /** Replays restored queue items, and what they are waiting for, when the frontend subscribes to download events. */
   @PluginMethod(returnType = PluginMethod.RETURN_NONE)
   override fun addListener(call: PluginCall) {
     super.addListener(call)
@@ -77,6 +80,9 @@ class AbsDownloader : Plugin() {
       downloadItemManager.downloadItemQueue.forEach { item ->
         notifyListeners("onDownloadItem", JSObject(jacksonMapper.writeValueAsString(item)))
       }
+    }
+    if (call.getString("eventName") == "onWaiting" && ::downloadItemManager.isInitialized) {
+      downloadItemManager.shownWaiting?.let { clientEventEmitter.onWaiting(it) }
     }
   }
 
