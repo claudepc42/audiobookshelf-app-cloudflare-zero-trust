@@ -1039,3 +1039,17 @@ The user: Authors and Narrators were blank for a moment on every visit, and all 
 - **Long lists** (`components/ui/NearRows.vue`, `<ui-near-rows>`): only the cards near the screen are built, or with `uneven` all of them, a few at a time. Building hundreds at once was the larger part of the wait.
 
 **To look at on an iPhone, no hurry:** Authors and Narrators in NanoHive's look and in Pocket V2. Coming back to them, opening them right after a start, and a quick flick to the very end and back. The pictures of the authors arrive as WebP.
+
+## 2026-12-31, evening (Windows Claude): the widget in a theme's colors, and what a download waits for
+
+The user decided both. Android has them, and so does the shared web code. Nothing breaks on the iPhone without them. What is written here about the iPhone was only read, nothing was tried there and nothing in `ios/` was changed.
+
+**To do in Swift, 1: NanoHive's widget in the colors of Pocket V2.** While Pocket V2 is on, the widget is light green with dark letters. With every other look it stays what it was.
+
+- A theme can bring five colors for it (`look.widget` in its `theme.json`). The app saves them as `colors` in the key `CapacitorStorage.nhWidget`, next to `accentColor`, `baseTheme` and `widgetOpacity`, and only while such a theme is on. Then it calls `AbsWidgetUpdater.refresh()`, also when only the theme has changed.
+- The five: `background`, `title`, `text` (the author and both times), `buttons` (also the part of the bar you have listened to) and `track` (the rest of the bar), all as `#rrggbb`. With them the background isn't see-through. If one is missing or can't be read, the whole widget is NanoHive's. As a model: `themeStyle()` in `NanoHiveMediaPlayerWidget.kt`.
+- `readNhSettings()` in `WidgetDataBridge.swift` still reads the old key `CapacitorStorage.nhSettings`. The app doesn't write that one for anybody who is signed in, because the settings are saved per user. So the widget probably doesn't follow NanoHive's own accent color on the iPhone either. Reading `CapacitorStorage.nhWidget` solves both. `WidgetSnapshot` has room for two colors so far.
+
+**To do in Swift, 2, only when downloads can wait on the iPhone:** the Downloads page of Pocket V2 says "Waiting for a connection" or "Waiting for your Cloudflare login" instead of "NOW SAVING" while nothing comes in. For that, `AbsDownloader` sends `onWaiting` with `{ waitingFor: "CONNECTION" }` or `"CLOUDFLARE_LOGIN"` each time the reason changes, and once more to whoever starts listening while something waits. The end isn't sent: the store sees it when more bytes arrive, or when the queue is empty. Until the iPhone sends it, the page says "NOW SAVING" as before.
+
+**Nothing to do:** in Pocket V2, the badges on covers ("CLEAR!", "x3", "#2", the star rating) are light with dark letters, the bar on a cover has its lower line, and series on Home show the covers behind the first one. Don't put `isolation: isolate` on the piles of covers, it shifts the grid of the display on the whole page.
