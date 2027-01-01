@@ -89,10 +89,13 @@ export function activeId() {
      plainShelves   covers without the wooden shelves, whatever the setting says
      twoColumns     series and collections two side by side
      ownColors      it brings its own colors. The one you picked in the app's settings counts for the other themes
-     floatingPlayer the pages run on behind the small player, so their end needs room to come out from under it */
+     floatingPlayer the pages run on behind the small player, so their end needs room to come out from under it
+     widget         its colors for the home screen widget, all five as #rrggbb: background, title, text, buttons, track. Android only.
+                    Without them the widget has NanoHive's */
 const lookOf = (id, key) => chainOf(id).map((one) => themes[one].look?.[key]).find((value) => value !== undefined)
 export const look = (key) => lookOf(activeId(), key)
 export const hasOwnColors = (id = activeId()) => !!lookOf(id, 'ownColors')
+export const widgetColors = (id) => lookOf(id, 'widget')
 
 // What has to be noted while the old theme is still there, such as where you are in a list. Called just before it goes
 export const beforeLook = new Set()

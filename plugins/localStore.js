@@ -1,3 +1,4 @@
+import Vue from 'vue'
 import { Preferences } from '@capacitor/preferences'
 
 class LocalStorage {
@@ -294,14 +295,16 @@ class LocalStorage {
   }
 
   // The Android home-screen widget can't know the per-user key above, so it reads this small fixed
-  // key: just the three values it uses (see NanoHiveMediaPlayerWidget.kt readNhWidgetStyle).
+  // key: just the values it uses (see NanoHiveMediaPlayerWidget.kt readNhWidgetStyle). `colors` is only there
+  // while a theme is on that has its own for the widget.
   // Resolves true if the stored value changed.
   async writeNhWidgetKey(settings) {
     try {
       const value = JSON.stringify({
         accentColor: settings?.accentColor,
         baseTheme: settings?.baseTheme,
-        widgetOpacity: settings?.nhGlassEffect?.cssVars?.['--nh-widget-opacity']
+        widgetOpacity: settings?.nhGlassEffect?.cssVars?.['--nh-widget-opacity'],
+        colors: Vue.prototype.$interface?.widgetColors(settings?.interface)
       })
       const existing = (await Preferences.get({ key: 'nhWidget' })) || {}
       if (existing.value === value) return false

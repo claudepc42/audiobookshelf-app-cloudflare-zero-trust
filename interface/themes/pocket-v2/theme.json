@@ -4,5 +4,10 @@
   "base": "official",
   "elsewhere": ["player-mini", "background"],
   "options": ["caseColor"],
-  "look": { "plainShelves": true, "twoColumns": true, "ownColors": true }
+  "look": {
+    "plainShelves": true,
+    "twoColumns": true,
+    "ownColors": true,
+    "widget": { "background": "#d0dca0", "title": "#14261e", "text": "#3a5c3e", "buttons": "#14261e", "track": "#86a45c" }
+  }
 }

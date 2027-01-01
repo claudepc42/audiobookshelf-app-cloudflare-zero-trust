@@ -74,9 +74,16 @@ class NanoHiveMediaPlayerWidget : AppWidgetProvider() {
 // NH_SETTINGS_DEFAULTS.accentColor in store/index.js).
 internal val NH_AMBER_COLOR = Color.parseColor("#e0c27a")
 
-// The look of the widget, from the NanoHive settings. Read once per redraw (it used to be three
-// separate reads and JSON parses of the whole settings blob per placed widget).
-internal data class NhWidgetStyle(val opacity: Double, val accentColor: Int, val canvasColor: Int)
+// The look of the widget. Read once per redraw (it used to be three separate reads and JSON parses of
+// the whole settings blob per placed widget).
+internal data class NhWidgetStyle(
+  val background: Int,
+  val title: Int,
+  val author: Int,
+  val times: Int,
+  val buttons: Int, // also the part of the bar you have listened to
+  val track: Int // the rest of the bar
+)
 
 private const val NH_DEFAULT_OPACITY = 0.67
 
@@ -100,10 +107,26 @@ private val NH_BASE_THEME_CANVAS = mapOf(
 )
 
 /**
- * Reads accent color, base theme and widget opacity from Capacitor's Preferences file.
+ * The colors a theme brings for the widget ("widget" in its theme.json). Null for a theme without any, and
+ * also when one of them is missing or can't be read: then the widget has NanoHive's look, as a whole.
+ */
+private fun themeStyle(widgetJson: JSONObject): NhWidgetStyle? {
+  val colors = widgetJson.optJSONObject("colors") ?: return null
+  return try {
+    fun color(name: String) = Color.parseColor(colors.getString(name))
+    NhWidgetStyle(color("background"), color("title"), color("text"), color("text"), color("buttons"), color("track"))
+  } catch (e: Exception) {
+    Log.w("NanoHiveMediaPlayerWidget", "The theme's colors for the widget can't be used", e)
+    null
+  }
+}
+
+/**
+ * Reads accent color, base theme and widget opacity from Capacitor's Preferences file, or the colors of the
+ * theme that is on.
  *
  * The app saves the settings per user ("nhSettings:<userId>"), which a widget can't know, so every save
- * also writes a small "nhWidget" key holding just these three values (plugins/localStore.js). Installs
+ * also writes a small "nhWidget" key holding just these values (plugins/localStore.js). Installs
  * that haven't saved since then still have only the old shared "nhSettings" key, which is the fallback.
  * See node_modules/@capacitor/preferences's Android source for why this hardcoded group name and
  * JSON.stringify'd-value convention exist.
@@ -117,6 +140,7 @@ internal fun readNhWidgetStyle(context: Context): NhWidgetStyle {
     val widgetJson = prefs.getString("nhWidget", null)
     if (widgetJson != null) {
       val json = JSONObject(widgetJson)
+      themeStyle(json)?.let { return it }
       accent = json.optString("accentColor", accent).ifEmpty { accent }
       baseTheme = json.optString("baseTheme", baseTheme).ifEmpty { baseTheme }
       opacity = json.optDouble("widgetOpacity", opacity)
@@ -133,7 +157,15 @@ internal fun readNhWidgetStyle(context: Context): NhWidgetStyle {
   }
   val accentColor = try { Color.parseColor(accent) } catch (e: Exception) { NH_AMBER_COLOR }
   val canvasColor = Color.parseColor(NH_BASE_THEME_CANVAS[baseTheme] ?: NH_BASE_THEME_CANVAS.getValue("warm"))
-  return NhWidgetStyle(if (opacity.isNaN()) NH_DEFAULT_OPACITY else opacity.coerceIn(0.0, 1.0), accentColor, canvasColor)
+  return NhWidgetStyle(
+    background = withAlpha(canvasColor, if (opacity.isNaN()) NH_DEFAULT_OPACITY else opacity.coerceIn(0.0, 1.0)),
+    // The same three as in the layout
+    title = Color.parseColor("#f4eee2"),
+    author = Color.parseColor("#BFF4EEE2"),
+    times = Color.parseColor("#9a9085"),
+    buttons = accentColor,
+    track = withAlpha(Color.WHITE, 0.15)
+  )
 }
 
 internal fun withAlpha(baseColor: Int, opacity: Double): Int {
@@ -232,19 +264,25 @@ internal fun updateNanoHiveAppWidget(context: Context, appWidgetManager: AppWidg
   // frozen at build time — these otherwise come from androidx.mediarouter/
   // ExoPlayer as plain black/white glyphs with no NH-aware color of their own.
   val style = readNhWidgetStyle(context)
-  val accentColor = style.accentColor
-  views.setInt(R.id.widgetPlayPauseButton, "setColorFilter", accentColor)
-  views.setInt(R.id.widgetRewindButton, "setColorFilter", accentColor)
-  views.setInt(R.id.widgetFastForwardButton, "setColorFilter", accentColor)
-  views.setInt(R.id.widgetBookmarkButton, "setColorFilter", accentColor)
-  views.setInt(R.id.widgetSleepTimerButton, "setColorFilter", accentColor)
+  views.setInt(R.id.widgetPlayPauseButton, "setColorFilter", style.buttons)
+  views.setInt(R.id.widgetRewindButton, "setColorFilter", style.buttons)
+  views.setInt(R.id.widgetFastForwardButton, "setColorFilter", style.buttons)
+  views.setInt(R.id.widgetBookmarkButton, "setColorFilter", style.buttons)
+  views.setInt(R.id.widgetSleepTimerButton, "setColorFilter", style.buttons)
+
+  // Always, not only for a theme with its own colors: a launcher goes on with the views it has, and
+  // these keep the color they had last
+  views.setTextColor(R.id.widgetMediaTitle, style.title)
+  views.setTextColor(R.id.widgetArtistText, style.author)
+  views.setTextColor(R.id.widgetCurrentTime, style.times)
+  views.setTextColor(R.id.widgetTimeRemaining, style.times)
 
   // True backdrop blur isn't possible for a RemoteViews widget (no API to blur
   // whatever's behind it), but real translucency is just an alpha channel —
   // tunable from the app via the Glass Effect Tuner's widget-opacity slider.
   // Base color is the user's actual baseTheme customization, not a color
   // frozen at build time.
-  views.setInt(R.id.widgetBackground, "setBackgroundColor", withAlpha(style.canvasColor, style.opacity))
+  views.setInt(R.id.widgetBackground, "setBackgroundColor", style.background)
 
   // Mirrors the mini player's thin progress track (#playerTrack in
   // AudioPlayer.vue) — playbackSession.progress is already a 0-1 fraction.
@@ -261,8 +299,8 @@ internal fun updateNanoHiveAppWidget(context: Context, appWidgetManager: AppWidg
   // equivalent int-arg setter exists for older RemoteViews) — below that it
   // just keeps the system's default progress color, a harmless degradation.
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    views.setColorStateList(R.id.widgetProgressBar, "setProgressTintList", ColorStateList.valueOf(accentColor))
-    views.setColorStateList(R.id.widgetProgressBar, "setProgressBackgroundTintList", ColorStateList.valueOf(withAlpha(Color.WHITE, 0.15)))
+    views.setColorStateList(R.id.widgetProgressBar, "setProgressTintList", ColorStateList.valueOf(style.buttons))
+    views.setColorStateList(R.id.widgetProgressBar, "setProgressBackgroundTintList", ColorStateList.valueOf(style.track))
   }
 
   // Instruct the widget manager to update the widget

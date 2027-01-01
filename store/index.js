@@ -313,8 +313,9 @@ export const actions = {
     const merged = { ...saved, ...state.nhSettings, ...state.nhLockedOriginals, active: state.nhThemeActive }
     await this.$localStore.setNhSettings(merged)
     // The home-screen widget only redrew when the opacity slider moved, so a new accent colour or
-    // base theme showed up at the next play/pause. Redraw it when any of its three values changed.
-    const widgetLook = (s) => `${s.accentColor}|${s.baseTheme}|${s.nhGlassEffect?.cssVars?.['--nh-widget-opacity']}`
+    // base theme showed up at the next play/pause. Redraw it when any of its three values changed,
+    // or the theme, which can have its own colors for it.
+    const widgetLook = (s) => `${s.interface || ''}|${s.accentColor}|${s.baseTheme}|${s.nhGlassEffect?.cssVars?.['--nh-widget-opacity']}`
     if (widgetLook(saved) !== widgetLook(merged)) {
       AbsWidgetUpdater.refresh().catch(() => {})
     }

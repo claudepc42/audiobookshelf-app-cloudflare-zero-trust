@@ -4,7 +4,7 @@ import { watchLastServer } from './engine/last-server'
 import { catchMessages } from './engine/messages'
 import { watchServer } from './engine/nanohive-server'
 import { watchQuestions } from './engine/question'
-import { activeId, chainOf, couldNotStart, customOn, draws, featuresOn, frame, hasOwnColors, look, lookChanges, looksOnly, openWith, optionsOf, pieceFor, prepare, startThemes, state, switchCustom, themeList, themes, use } from './loader/themes'
+import { activeId, chainOf, couldNotStart, customOn, draws, featuresOn, frame, hasOwnColors, look, lookChanges, looksOnly, openWith, optionsOf, pieceFor, prepare, startThemes, state, switchCustom, themeList, themes, use, widgetColors } from './loader/themes'
 import { defaultTheme } from './loader/default-theme'
 import { calls } from './loader/draw'
 import { edges, forgetFirstColor } from './loader/edges'
@@ -23,7 +23,7 @@ export default async ({ app, store }) => {
   Vue.component('interface-row', InterfaceRow)
   // Not through Nuxt: cards are made without a parent and would not find it. The second row is for the checks
   Vue.prototype.$interface = {
-    ...{ activeId, customOn, draws, featuresOn, hasOwnColors, look, openThemeList, switchCustom, themeList, use },
+    ...{ activeId, customOn, draws, featuresOn, hasOwnColors, look, openThemeList, switchCustom, themeList, use, widgetColors },
     ...{ calls, chainOf, edges, living, optionsOf, pieceFor, prepare, state, themes }
   }
   watchThreeFingers()
