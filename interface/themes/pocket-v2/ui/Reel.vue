@@ -4,9 +4,8 @@
   <div class="p2-reel">
     <div ref="row" class="p2-reel-row" @scroll.passive="look">
       <div v-for="(one, i) in items" :key="one.id" class="p2-reel-item" :class="{ on: i === at }" :data-entry="one.id">
-        <button type="button" class="p2-reel-cover" :class="{ 'p2-reel-pile': one.covers.length > 1 }" :aria-label="one.title" @click="$emit('open', one.id)">
-          <px-cover v-for="(cover, n) in one.covers.length ? one.covers.slice(0, 3) : ['']" :key="n" :src="cover" :none="one.none || 'headphone'" />
-          <em v-if="one.badge">{{ one.badge }}</em>
+        <button type="button" class="p2-reel-cover" :aria-label="one.title" @click="$emit('open', one.id)">
+          <px-pile :covers="one.covers" :none="one.none || 'headphone'"><em v-if="one.badge">{{ one.badge }}</em></px-pile>
         </button>
         <px-bar v-if="one.pct > 0 && !one.done" :pct="one.pct" :n="10" />
       </div>
@@ -21,12 +20,12 @@
 
 <script>
 import PxBar from './Bar.vue'
-import PxCover from './Cover.vue'
 import PxIcon from './Icon.vue'
+import PxPile from './Pile.vue'
 
 export default {
   name: 'PxReel',
-  components: { PxBar, PxCover, PxIcon },
+  components: { PxBar, PxIcon, PxPile },
   // Each { id, covers, title, sub, badge, pct, done, canPlay, playing, none }
   props: { items: { type: Array, required: true } },
   data: () => ({ at: 0 }),
